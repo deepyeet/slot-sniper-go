@@ -121,6 +121,18 @@ type StepExecutor interface {
 	VerifyReadBack(ctx context.Context, watchID, targetSlotID string) (state.VerifyResult, domain.FailureKind, error)
 }
 
+// BookTimeouter is an optional StepExecutor extension: a
+// provider whose book once-step is a multi-step saga bounded by
+// an external hold (example cafe: 15-minute hold containing
+// identity + email-code gate + confirm) declares the timeout
+// that saga needs. The engine takes the larger of this and its
+// configured once timeout for the book step only; every other
+// step keeps its generic bound, and force-stop still cancels
+// the run context inside the step.
+type BookTimeouter interface {
+	BookStepTimeout() time.Duration
+}
+
 // RunResult is the terminal (or suspended) outcome of one saga
 // invocation. Status is the state the engine transitioned the run
 // to (or attempted to: a non-nil returned error means the state
@@ -1289,9 +1301,13 @@ func (s *saga) bookPhase(onBookFailure func(failure domain.FailureKind, gate dom
 		return res, err
 	}
 
+	bookTimeout := s.e.onceTimeout
+	if bt, ok := s.exec.(BookTimeouter); ok && bt.BookStepTimeout() > bookTimeout {
+		bookTimeout = bt.BookStepTimeout()
+	}
 	book := StepSpec{
 		Key: StepBook, IdempotencyClass: domain.IdempotencyOnce,
-		Timeout: s.e.onceTimeout,
+		Timeout: bookTimeout,
 		Params: domain.StepParams{
 			EndpointName: StepBook, TargetSlotID: s.target.SlotID,
 			ZoneCode: s.target.Zone, Quantity: 1, SecretRef: spec.SecretRef,

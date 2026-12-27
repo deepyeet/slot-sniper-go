@@ -496,7 +496,7 @@ func (n *Node) resumeOne(ctx context.Context, snap state.ExecSyncSnapshot, watch
 		ChangerLeaseID: entryCopy.changerID,
 		PermitID:       entryCopy.permitID,
 	}
-	exec := NewStepExecutor(prov, n.detGate, watch)
+	exec := n.stepExecutorFor(prov, watch, lease, run.RunID)
 	var result engine.RunResult
 	if run.Status == domain.StatusNeedsHuman {
 		result, err = n.engine.ResumeAfterPause(leaseCtx, lease, run,

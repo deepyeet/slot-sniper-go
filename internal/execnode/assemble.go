@@ -11,8 +11,10 @@ package execnode
 // with FailureFixtureUnverified and makes no network call to a real
 // host: weverseshop and example_cafe via their
 // hypothesis-blocked New() (the latter bound to its default
-// observe/notify watch; its multi-step saga is not wired into the
-// engine until fixture verification and a saga-extension review),
+// observe/notify watch; its multi-step saga IS wired into the
+// engine prepare_book/book steps (cafe_engine.go) but with no
+// standing auth, identity, or mailbox source, so it refuses
+// before select even if a watch were promoted),
 // weversejp via blockedProvider below (its live constructor refuses
 // construction outright, which would make the daemon unstartable
 // rather than observably blocked per watch). Likewise no agent harness (LLM)
@@ -139,8 +141,9 @@ func Assemble(cfg config.ExecConfig, baseURL string, httpClient *http.Client, lo
 	drift := time.Duration(cfg.ClockDriftMarginSec) * time.Second
 	stateClient := rpcclient.New(rpcClient, journal, safety, drift, logger)
 
+	cafeProvider := examplecafe.New()
 	providers := map[string]provider.Provider{
-		examplecafe.ProviderName: examplecafe.New(),
+		examplecafe.ProviderName: cafeProvider,
 		weversejp.ProviderName:   blockedProvider{},
 		weverseshop.ProviderName: weverseshop.New(),
 	}
@@ -197,6 +200,11 @@ func Assemble(cfg config.ExecConfig, baseURL string, httpClient *http.Client, lo
 		Metrics:           metrics,
 		MetricsPusher:     rpcClient,
 		SessionStore:      sessionStore,
+		// Cafe saga seams: watch only, no auth/identity. The RPC
+		// client binds the manual code relay per saga; with the
+		// provider hypothesis-blocked it is never reached.
+		Cafe:    &CafeSagaDeps{Watch: cafeProvider.Watch()},
+		CafeRPC: rpcClient,
 	})
 	if err != nil {
 		_ = journal.Close()

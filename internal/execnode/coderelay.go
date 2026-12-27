@@ -28,18 +28,17 @@ package execnode
 //     bound CodeRequest and consumes the returned single-use
 //     code immediately.
 //
-// UNWIRED, explicitly (review N3): RPCCodeRelay is NOT
-// constructed anywhere in production assembly today.
-// execnode.Assemble wires the hypothesis-blocked provider
-// only; the café saga is not assembled, no saga lease/run is
-// bound into an adapter, and the provider cannot dispatch
-// live. Saga assembly (a future deploy unit, after fixture
-// verification) must construct one RPCCodeRelay per saga
-// attempt carrying that attempt's coordinator lease_id/gen
-// and coordinator run ID; an adapter without them fails
-// closed needs_code. The coordinator-side relay IS wired in
-// cli coord assembly, config-gated to the fail-closed
-// unavailable source.
+// Wiring: Node.stepExecutorFor constructs one RPCCodeRelay per
+// cafe saga attempt carrying that attempt's coordinator
+// lease_id/gen and coordinator run ID (cafe_engine.go);
+// Assemble supplies the RPC client. The provider remains
+// hypothesis-blocked and no standing auth/identity is wired, so
+// the relay is unreachable live today; an adapter without the
+// lease/run binding still fails closed needs_code. The
+// coordinator-side mailbox relay is wired in cli coord assembly,
+// config-gated to the fail-closed unavailable source; the manual
+// operator submit path (ctl code submit) is the live code
+// source, documented in docs/SIMPLE_RUNBOOK.md.
 //
 // The broker instance created by NewAgentMailboxCodeRelay is
 // long-lived in the injected closure, so its consumed-message

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"slot-sniper/internal/agent"
 	"slot-sniper/internal/domain"
@@ -26,6 +27,19 @@ type stepAdapter struct {
 	prov   provider.Provider
 	gate   *driver.PolicyGate // deterministic gate; may be nil only if provider self-gates and no delete runs
 	target provider.WatchTarget
+	// cafe, when non-nil, maps the canonical prepare_book/book
+	// steps onto the example-cafe saga (cafe_engine.go). Nil for
+	// every other provider and for bare NewStepExecutor wiring.
+	cafe *cafeBooker
+}
+
+// BookStepTimeout implements engine.BookTimeouter via the cafe
+// booker; other providers keep the engine generic once timeout.
+func (a *stepAdapter) BookStepTimeout() time.Duration {
+	if a.cafe == nil {
+		return 0
+	}
+	return a.cafe.BookStepTimeout()
 }
 
 var _ engine.StepExecutor = (*stepAdapter)(nil)
@@ -50,6 +64,18 @@ func blockedOutcome() engine.StepOutcome {
 func (a *stepAdapter) Snapshot(ctx context.Context) (domain.StateSnapshot, error) {
 	if a.prov == nil {
 		return domain.StateSnapshot{}, errors.New("execnode: nil provider")
+	}
+	if a.cafe != nil && a.cafe.prov.FixtureBlocked() {
+		// Hypothesis-blocked cafe: no held state is observable
+		// and no network call may be built. An empty snapshot
+		// lets the engine reach prepare_book, which fails
+		// typed fixture_unverified before any dispatch; the
+		// book step re-checks the block, so this can never
+		// authorize a hold or confirm.
+		return domain.StateSnapshot{
+			AccountID: a.target.AccountID, Held: []domain.HeldSummary{},
+			PendingCartIDs: []string{}, RouteKey: a.target.TargetKey,
+		}, nil
 	}
 	return a.prov.Snapshot(ctx, a.target)
 }
@@ -102,6 +128,17 @@ func (a *stepAdapter) RunDeterministic(ctx context.Context, step engine.StepSpec
 		// A permit outside the delete step is a wiring bug; never
 		// carry it into a non-destructive dispatch.
 		return blockedOutcome(), nil
+	}
+	if a.cafe != nil && permit == nil {
+		switch step.Key {
+		case engine.StepPrepareBook:
+			return a.cafe.prepare(ctx, step.Params.TargetSlotID), nil
+		case engine.StepBook:
+			return a.cafe.book(ctx, step.Params.TargetSlotID), nil
+		case engine.StepDeleteHeld:
+			// Book-only provider: no delete exists, ever.
+			return blockedOutcome(), nil
+		}
 	}
 	params := step.Params
 	if params.EndpointName == "" {

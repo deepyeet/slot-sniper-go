@@ -402,6 +402,22 @@ func (p *Provider) blocked() bool {
 	return !p.synthetic || p.base == nil || p.client == nil
 }
 
+// FixtureBlocked reports the hypothesis-blocked posture to wiring
+// code (execnode engine adapter): true means every operation
+// fails closed with FailureFixtureUnverified and no network call
+// may be built. Only the loopback fakesite constructor clears it;
+// it is never a live-readiness signal.
+func (p *Provider) FixtureBlocked() bool { return p.blocked() }
+
+// CandidateForSlot returns the exact candidate this provider
+// already knows for slotID (live/last hold first, then last
+// calendar scan). Wiring code uses it to recover the prepared
+// candidate on saga resume; ok=false means this instance has
+// never seen the slot and the caller must observe, not guess.
+func (p *Provider) CandidateForSlot(slotID string) (CandidateSlot, bool) {
+	return p.knownCandidate(slotID)
+}
+
 func blockedErr() *provider.Error {
 	return &provider.Error{
 		Failure: domain.FailureFixtureUnverified,

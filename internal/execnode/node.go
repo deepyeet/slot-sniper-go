@@ -42,6 +42,7 @@ import (
 	"slot-sniper/internal/obs"
 	"slot-sniper/internal/planner"
 	"slot-sniper/internal/provider"
+	"slot-sniper/internal/rpc"
 	"slot-sniper/internal/state"
 	"slot-sniper/internal/state/rpcclient"
 )
@@ -123,6 +124,15 @@ type Dependencies struct {
 	// TakeoverHooks overrides the default browser handoff;
 	// nil uses cdp.Launch takeover mode (see takeover.go).
 	TakeoverHooks TakeoverHooks
+	// Cafe supplies the example-cafe saga seams (standing auth,
+	// identity, code relay). Nil is the fail-closed production
+	// posture: observe watch, no auth/identity, booking refuses
+	// before select (cafe_engine.go).
+	Cafe *CafeSagaDeps
+	// CafeRPC, when set, binds a per-saga RPCCodeRelay (manual
+	// operator code submit via the coordinator) for cafe sagas
+	// whose deps carry no Relay of their own.
+	CafeRPC *rpc.Client
 }
 
 // Node is one executor. Safe for concurrent StepOnce calls;
@@ -150,6 +160,8 @@ type Node struct {
 	metricsPusher   MetricsPusher
 	sessionStore    *driver.SessionStore
 	takeoverHooks   TakeoverHooks
+	cafe            *CafeSagaDeps
+	cafeRPC         *rpc.Client
 	metricsInterval time.Duration // 15s PLAN default; tests shorten
 	resumeInterval  time.Duration // sync interval default; tests shorten
 
@@ -266,7 +278,8 @@ func New(deps Dependencies) (*Node, error) {
 		planner: plan, tracker: tracker, clk: clk, mono: mono,
 		logger: logger, metrics: deps.Metrics,
 		metricsPusher: deps.MetricsPusher, sessionStore: deps.SessionStore,
-		takeoverHooks: deps.TakeoverHooks, runs: map[string]*suspendedRun{},
+		takeoverHooks: deps.TakeoverHooks, cafe: deps.Cafe, cafeRPC: deps.CafeRPC,
+		runs: map[string]*suspendedRun{},
 		metricsLast: metricsTotals{
 			polls: map[string]int64{}, tiers: map[string]int64{}, costs: map[string]int64{},
 		},
@@ -711,7 +724,7 @@ func (n *Node) promoteVerifyOnly(ctx context.Context, snap state.ExecSyncSnapsho
 		return err
 	}
 	result, err := n.engine.ExecuteVerifyOnly(sagaCtx, sagaLease, watch, orphan,
-		NewStepExecutor(prov, n.detGate, watch))
+		n.stepExecutorFor(prov, watch, sagaLease, run.RunID))
 	if result.RunID == "" {
 		result.RunID = run.RunID
 	}
@@ -746,7 +759,7 @@ func (n *Node) promoteSaga(ctx context.Context, snap state.ExecSyncSnapshot, wat
 		n.completeFailedAfterTrack(ctx, sagaLease, run.RunID, err)
 		return err
 	}
-	exec := NewStepExecutor(prov, n.detGate, watch)
+	exec := n.stepExecutorFor(prov, watch, sagaLease, run.RunID)
 	var result engine.RunResult
 	switch decision.Kind {
 	case DecisionChange:
