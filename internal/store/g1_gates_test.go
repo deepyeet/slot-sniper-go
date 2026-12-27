@@ -448,3 +448,47 @@ func TestCancelRunGatesOnForceReleaseAndStartup(t *testing.T) {
 		t.Fatalf("owner async episode after startup = %+v, %v, want live", got2, err)
 	}
 }
+
+// Gate wake-up: opening an episode enqueues exactly one LOUD
+// gate_help outbox row in the same transaction (dedupe by
+// episode; a duplicate open enqueues nothing), and status
+// counts surface the open episode for ctl watch-gates.
+func TestGateOpenEnqueuesHelpOutboxOnce(t *testing.T) {
+	s, clk, _ := openLeaseStore(t)
+	saga, run := promoteBook(t, s, clk, state.LeaseGrant{})
+	ctx := context.Background()
+	ep := openAgentGate(t, s, saga, run, "tok-help-1")
+	_ = openAgentGate(t, s, saga, run, "tok-help-1") // duplicate: deduped
+
+	claimed, err := s.ClaimPendingOutbox(ctx, 50, time.Minute)
+	if err != nil {
+		t.Fatalf("ClaimPendingOutbox: %v", err)
+	}
+	help := 0
+	for _, row := range claimed {
+		if row.Kind != "gate_help" {
+			continue
+		}
+		help++
+		if row.Severity != domain.OutboxLoud {
+			t.Errorf("gate_help severity = %s, want LOUD", row.Severity)
+		}
+		if row.DedupeKey != "gate:"+ep.EpisodeID {
+			t.Errorf("dedupe key = %q, want gate:<episode>", row.DedupeKey)
+		}
+		if !strings.Contains(row.PayloadJSON, `"help_state":"gate_open"`) ||
+			!strings.Contains(row.PayloadJSON, ep.EpisodeID) {
+			t.Errorf("payload not typed/bound: %s", row.PayloadJSON)
+		}
+	}
+	if help != 1 {
+		t.Fatalf("gate_help rows = %d, want exactly 1", help)
+	}
+	counts, err := s.StatusCounts(ctx, []string{"*"})
+	if err != nil {
+		t.Fatalf("StatusCounts: %v", err)
+	}
+	if counts.OpenGateEpisodes != 1 {
+		t.Errorf("OpenGateEpisodes = %d, want 1", counts.OpenGateEpisodes)
+	}
+}

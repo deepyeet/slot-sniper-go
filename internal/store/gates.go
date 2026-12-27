@@ -520,6 +520,25 @@ func (s *Store) OpenGateEpisode(ctx context.Context, nodeID string, req state.Op
 				"route_id": route.ID(), "responder_class": string(stage.ResponderClass)}, nowMS); err != nil {
 			return err
 		}
+		// Gate wake-up: a help state must reach the operator
+		// within seconds, not sit silent until someone polls.
+		// Same transaction as the episode, deduped by episode ID
+		// (a duplicate open returns early above and enqueues
+		// nothing). Watch-less run-less approvals have no outbox
+		// FK target; they surface via status counts instead.
+		if req.WatchID != "" {
+			if err := s.insertOutboxTx(ctx, tx, req.WatchID, "gate:"+episodeID,
+				"gate_help", domain.OutboxLoud, map[string]any{
+					"help_state":  "gate_open",
+					"episode_id":  episodeID,
+					"gate_type":   string(req.GateType),
+					"watch_id":    req.WatchID,
+					"run_id":      req.RunID,
+					"deadline_ms": deadlineMS,
+				}, nowMS); err != nil {
+				return err
+			}
+		}
 		g, err := loadGateTx(ctx, tx, episodeID)
 		if err != nil {
 			return err

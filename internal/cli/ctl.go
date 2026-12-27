@@ -121,6 +121,8 @@ func (c *ctl) dispatch(args []string) error {
 		return c.changer(args[1:])
 	case "run":
 		return c.run(args[1:])
+	case "watch-gates":
+		return c.watchGates(args[1:])
 	default:
 		return usagef("ctl: unknown command %q", args[0])
 	}

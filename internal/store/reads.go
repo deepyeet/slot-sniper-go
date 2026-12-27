@@ -112,6 +112,7 @@ type StatusCounts struct {
 	RunsByStatus       map[string]int64
 	PendingApprovals   int64
 	OpenPauses         int64
+	OpenGateEpisodes   int64
 	PendingOutbox      int64
 	// Executor counts are global (executors are not account-scoped
 	// rows); they are populated only for the sole-["*"] wildcard
@@ -169,6 +170,7 @@ func (s *Store) StatusCounts(ctx context.Context, allowedAccounts []string) (Sta
 	}{
 		{`SELECT COUNT(*) FROM approvals WHERE status = 'pending' AND ` + filter, args, &out.PendingApprovals},
 		{`SELECT COUNT(*) FROM pauses WHERE status = 'open' AND ` + filter, args, &out.OpenPauses},
+		{`SELECT COUNT(*) FROM gate_episodes WHERE status IN ('open','claimed','suspended') AND ` + filter, args, &out.OpenGateEpisodes},
 		{`SELECT COUNT(*) FROM outbox o JOIN watches w ON w.watch_id = o.watch_id
 		   WHERE o.status = 'pending' AND ` + outboxFilter, outboxArgs, &out.PendingOutbox},
 	}

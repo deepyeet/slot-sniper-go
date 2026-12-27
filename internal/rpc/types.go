@@ -46,6 +46,8 @@ type StatusResponse struct {
 	RunsByStatus        map[string]int64 `json:"runs_by_status"`
 	PendingApprovals    int64            `json:"pending_approvals"`
 	OpenPauses          int64            `json:"open_pauses"`
+	OpenGateEpisodes    int64            `json:"open_gate_episodes"`
+	NeedsCodeRequests   int64            `json:"needs_code_requests"`
 	PendingOutbox       int64            `json:"pending_outbox"`
 	ActiveExecutors     int64            `json:"active_executors"`
 	RevokedExecutors    int64            `json:"revoked_executors"`

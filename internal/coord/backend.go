@@ -113,7 +113,8 @@ func (b *backend) Status(ctx context.Context, call rpc.Call) (rpc.StatusResponse
 		ActivePolicyHash: hash, TighteningRev: tighteningRev,
 		WatchesByLifecycle: counts.WatchesByLifecycle, RunsByStatus: counts.RunsByStatus,
 		PendingApprovals: counts.PendingApprovals, OpenPauses: counts.OpenPauses,
-		PendingOutbox: counts.PendingOutbox, ActiveExecutors: counts.ActiveExecutors,
+		OpenGateEpisodes: counts.OpenGateEpisodes,
+		PendingOutbox:    counts.PendingOutbox, ActiveExecutors: counts.ActiveExecutors,
 		RevokedExecutors: counts.RevokedExecutors,
 	}, nil
 }

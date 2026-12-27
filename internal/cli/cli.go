@@ -58,6 +58,7 @@ ctl commands:
   pause resume <pause_id> --token-stdin
   changer force-release <provider> <account_id>
   run show <run_id> | run clear <run_id> --reason-code <code> [--resume-watch]
+  watch-gates [--follow] [--interval-ms <100..60000>]  (help-state wake-up lines)
 
 Notes:
   Production transport is tsnet; prep builds (!live_tsnet) refuse
