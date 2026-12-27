@@ -364,3 +364,88 @@ func TestCodeRelayRelayFailureIsGenericNeedsCode(t *testing.T) {
 		t.Fatal("relay error detail/code leaked into error text or logs")
 	}
 }
+
+// Manual relay end-to-end (route #58): executor poll with no
+// automatic source registers a typed needs_code pending state
+// (status count + one LOUD help outbox), owner submits the code
+// for the exact binding, executor next poll takes it exactly
+// once. Agent/executor submit is 403; wrong binding is a
+// generic 404; duplicate submit conflicts.
+func TestManualCodeSubmitEndToEnd(t *testing.T) {
+	var logBuf syncBuffer
+	f := newFixtureCodeRelay(t, nil, slog.New(slog.NewTextHandler(&logBuf, nil)), standingBookPolicy)
+	ctx := context.Background()
+	leaseID, gen, runID := sagaLease(t, f)
+	req := boundCodeRelayRequest(leaseID, gen, runID)
+	submit := rpc.ManualCodeSubmitRequest{
+		RunID: runID, HoldID: "hold-1", WatchID: "watch-1",
+		SlotID: "slot-1", Date: "2027-03-10", Code: fakeRelayCode,
+	}
+
+	// Submit before the executor registers: generic 404.
+	if _, err := f.owner.SubmitEmailCode(ctx, submit); err == nil {
+		t.Fatal("submit before request succeeded, want 404")
+	} else {
+		wantRPCError(t, err, 404)
+	}
+	// Executor poll: no automatic source -> typed needs_code,
+	// pending state visible in status.
+	if _, err := f.exec.RequestEmailCode(ctx, req); err == nil {
+		t.Fatal("executor request without source succeeded, want needs_code")
+	} else {
+		wantRPCError(t, err, 503)
+	}
+	status, err := f.owner.Status(ctx)
+	if err != nil {
+		t.Fatalf("Status: %v", err)
+	}
+	if status.NeedsCodeRequests != 1 {
+		t.Fatalf("status needs_code_requests = %d, want 1", status.NeedsCodeRequests)
+	}
+	// Only the owner may submit.
+	for name, client := range map[string]*rpc.Client{"agent": f.agent, "exec": f.exec} {
+		if _, err := client.SubmitEmailCode(ctx, submit); err == nil {
+			t.Fatalf("%s submit succeeded, want 403", name)
+		} else {
+			wantRPCError(t, err, 403)
+		}
+	}
+	// Wrong binding: generic 404, pending untouched.
+	wrong := submit
+	wrong.SlotID = "slot-other"
+	if _, err := f.owner.SubmitEmailCode(ctx, wrong); err == nil {
+		t.Fatal("wrong-binding submit succeeded, want 404")
+	} else {
+		wantRPCError(t, err, 404)
+	}
+	// Owner submit for the exact binding.
+	if _, err := f.owner.SubmitEmailCode(ctx, submit); err != nil {
+		t.Fatalf("owner submit: %v", err)
+	}
+	// Duplicate submit conflicts; first code wins.
+	dup := submit
+	dup.Code = "000000"
+	if _, err := f.owner.SubmitEmailCode(ctx, dup); err == nil {
+		t.Fatal("duplicate submit succeeded, want 409")
+	} else {
+		wantRPCError(t, err, 409)
+	}
+	// Executor next poll takes the code exactly once.
+	resp, err := f.exec.RequestEmailCode(ctx, req)
+	if err != nil {
+		t.Fatalf("executor take: %v", err)
+	}
+	if resp.Status != rpc.CodeRelayStatusCode || resp.Code != fakeRelayCode {
+		t.Fatalf("take resp status = %q, code match = %v", resp.Status, resp.Code == fakeRelayCode)
+	}
+	// Once-only: next poll is a fresh needs_code attempt, the
+	// consumed code is never redelivered.
+	if _, err := f.exec.RequestEmailCode(ctx, req); err == nil {
+		t.Fatal("code redelivered after consumption, want needs_code")
+	} else {
+		wantRPCError(t, err, 503)
+	}
+	if strings.Contains(logBuf.String(), fakeRelayCode) {
+		t.Fatal("manual code appeared in coordinator logs")
+	}
+}

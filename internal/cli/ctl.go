@@ -123,6 +123,8 @@ func (c *ctl) dispatch(args []string) error {
 		return c.run(args[1:])
 	case "watch-gates":
 		return c.watchGates(args[1:])
+	case "code":
+		return c.code(args[1:])
 	default:
 		return usagef("ctl: unknown command %q", args[0])
 	}
@@ -499,4 +501,39 @@ func (c *ctl) run(args []string) error {
 	default:
 		return usagef("ctl run: unknown subcommand %q", args[0])
 	}
+}
+
+// code implements `ctl code submit`: the operator manual
+// email-code relay. The code is read from stdin only
+// (--code-stdin required; --code in argv is rejected before
+// dispatch), bound to the exact pending run/hold/watch/slot/
+// date from the needs_code help notification, and never echoed.
+func (c *ctl) code(args []string) error {
+	if len(args) == 0 || args[0] != "submit" {
+		return usagef("ctl code submit --run <run_id> --hold <hold_id> --watch <watch_id> --slot <slot_id> --date <YYYY-MM-DD> --code-stdin")
+	}
+	pos, vals, bools, err := extractFlags(args[1:],
+		[]string{"run", "hold", "watch", "slot", "date"}, []string{"code-stdin"})
+	if err != nil {
+		return err
+	}
+	if len(pos) != 0 || vals["run"] == "" || vals["hold"] == "" ||
+		vals["watch"] == "" || vals["slot"] == "" || vals["date"] == "" {
+		return usagef("ctl code submit --run <run_id> --hold <hold_id> --watch <watch_id> --slot <slot_id> --date <YYYY-MM-DD> --code-stdin")
+	}
+	if !bools["code-stdin"] {
+		return usagef("ctl code submit: --code-stdin is required (codes must never appear in argv)")
+	}
+	code, err := readTokenLine(c.stdin)
+	if err != nil {
+		return err
+	}
+	resp, err := c.rpc.SubmitEmailCode(c.ctx, rpc.ManualCodeSubmitRequest{
+		RunID: vals["run"], HoldID: vals["hold"], WatchID: vals["watch"],
+		SlotID: vals["slot"], Date: vals["date"], Code: code,
+	})
+	if err != nil {
+		return err
+	}
+	return c.printJSON(resp)
 }

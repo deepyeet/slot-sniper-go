@@ -143,6 +143,12 @@ type Backend interface {
 	// never be logged or idempotency-cached.
 	RequestEmailCode(ctx context.Context, call Call, req CodeRelayRequest) (CodeRelayResponse, error)
 
+	// SubmitEmailCode is route #58: owner-only manual code
+	// submit for an exact pending binding. Implementations must
+	// refuse unbound/expired/duplicate submits and never log or
+	// cache the code.
+	SubmitEmailCode(ctx context.Context, call Call, req ManualCodeSubmitRequest) (AckResponse, error)
+
 	// G1 gate ops (#44-#54).
 	OpenGate(ctx context.Context, call Call, req OpenGateRequest) (GateEpisodeResponse, error)
 	WaitGate(ctx context.Context, call Call, episodeID string, req GateWaitRequest) (GateWaitResponse, error)

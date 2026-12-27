@@ -119,6 +119,7 @@ func (s *server) handlers() map[string]http.Handler {
 		"POST /v1/cache/lookup":                        postHandler(s, b.LookupCache),
 		"POST /v1/cache/propose-compile":               postHandler(s, b.ProposeCompile),
 		"POST /v1/code-relay/request":                  postHandler(s, b.RequestEmailCode),
+		"POST /v1/code-relay/submit":                   postHandler(s, b.SubmitEmailCode),
 		"POST /v1/gates/exec/open":                     postHandler(s, b.OpenGate),
 		"POST /v1/gates/exec/{episode_id}/wait":        pathPostHandler(s, "episode_id", b.WaitGate),
 		"POST /v1/gates/exec/{episode_id}/cancel":      pathPostHandler(s, "episode_id", b.CancelGate),

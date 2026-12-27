@@ -524,6 +524,13 @@ func (c *Client) RequestEmailCode(ctx context.Context, req CodeRelayRequest) (Co
 	return post[CodeRelayRequest, CodeRelayResponse](c, ctx, "/v1/code-relay/request", req, "")
 }
 
+// SubmitEmailCode is route #58: owner submits one manual email
+// code for an exact pending binding. No Idempotency-Key and
+// never cached: the code is single-use and must never replay.
+func (c *Client) SubmitEmailCode(ctx context.Context, req ManualCodeSubmitRequest) (AckResponse, error) {
+	return post[ManualCodeSubmitRequest, AckResponse](c, ctx, "/v1/code-relay/submit", req, "")
+}
+
 // --- G1 gate ops (#44-#54); no Idempotency-Key, never cached ---
 
 func (c *Client) OpenGate(ctx context.Context, req OpenGateRequest) (GateEpisodeResponse, error) {

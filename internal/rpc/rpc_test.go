@@ -226,6 +226,10 @@ func (f *fakeBackend) RequestEmailCode(ctx context.Context, call rpc.Call, req r
 	f.record("code-relay-request", call)
 	return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusNeedsCode}, nil
 }
+func (f *fakeBackend) SubmitEmailCode(ctx context.Context, call rpc.Call, req rpc.ManualCodeSubmitRequest) (rpc.AckResponse, error) {
+	f.record("code-relay-submit", call)
+	return rpc.AckResponse{OK: true}, nil
+}
 
 func fakeEpisode() rpc.GateEpisodeDTO {
 	return rpc.GateEpisodeDTO{
@@ -376,8 +380,8 @@ func serveFake(t *testing.T) (*fakeBackend, map[string]*rpc.Client, map[string]*
 func TestAll54RoutesDispatchOverFaketsnet(t *testing.T) {
 	backend, _, raw := serveFake(t)
 	routes := rpc.RouteTable()
-	if len(routes) != 57 {
-		t.Fatalf("RouteTable len = %d, want 57", len(routes))
+	if len(routes) != 58 {
+		t.Fatalf("RouteTable len = %d, want 58", len(routes))
 	}
 	for _, route := range routes {
 		class := route.AllowedClasses[0]
@@ -429,8 +433,8 @@ func TestAll54RoutesDispatchOverFaketsnet(t *testing.T) {
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	if len(backend.calls) != 57 {
-		t.Fatalf("backend calls = %d (%v), want 57", len(backend.calls), backend.calls)
+	if len(backend.calls) != 58 {
+		t.Fatalf("backend calls = %d (%v), want 58", len(backend.calls), backend.calls)
 	}
 }
 

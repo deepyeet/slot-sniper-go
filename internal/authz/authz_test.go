@@ -82,6 +82,7 @@ var routes54 = []route{
 	{"POST", "/v1/gates/exec/{episode_id}/report", OpGateReport, executor},
 	{"POST", "/v1/gates/pull/{episode_id}/observation", OpGatePullObservation, responder},
 	{"POST", "/v1/gates/pull/{episode_id}/actions", OpGatePullActions, responder},
+	{"POST", "/v1/code-relay/submit", OpCodeRelaySubmit, owner},
 }
 
 func testAuthorizer(t *testing.T) *Authorizer {
@@ -117,8 +118,8 @@ func testAuthorizer(t *testing.T) *Authorizer {
 }
 
 func TestRouteTableMatrix(t *testing.T) {
-	if len(routes54) != 57 {
-		t.Fatalf("route table has %d routes, want 57", len(routes54))
+	if len(routes54) != 58 {
+		t.Fatalf("route table has %d routes, want 58", len(routes54))
 	}
 	seenRoutes := make(map[string]bool)
 	opRouteCount := make(map[Op]int)
@@ -146,8 +147,8 @@ func TestRouteTableMatrix(t *testing.T) {
 	if agentRoutes != 4 {
 		t.Errorf("agent_ctl allowed on %d routes, want exactly 4", agentRoutes)
 	}
-	if len(opRouteCount) != 54 {
-		t.Errorf("route table has %d distinct ops, want 54", len(opRouteCount))
+	if len(opRouteCount) != 55 {
+		t.Errorf("route table has %d distinct ops, want 55", len(opRouteCount))
 	}
 	if opRouteCount[OpWatchWrite] != 3 {
 		t.Errorf("OpWatchWrite covers %d routes, want 3", opRouteCount[OpWatchWrite])
@@ -158,8 +159,8 @@ func TestRouteTableMatrix(t *testing.T) {
 	// The distinct op set must equal AllOps exactly: no op in the
 	// table missing from the package, none in the package unrouted.
 	all := AllOps()
-	if len(all) != 54 {
-		t.Fatalf("AllOps has %d ops, want 54", len(all))
+	if len(all) != 55 {
+		t.Fatalf("AllOps has %d ops, want 55", len(all))
 	}
 	for _, op := range all {
 		if !op.Valid() {

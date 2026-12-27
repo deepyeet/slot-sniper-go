@@ -59,6 +59,7 @@ ctl commands:
   changer force-release <provider> <account_id>
   run show <run_id> | run clear <run_id> --reason-code <code> [--resume-watch]
   watch-gates [--follow] [--interval-ms <100..60000>]  (help-state wake-up lines)
+  code submit --run <run_id> --hold <hold_id> --watch <watch_id> --slot <slot_id> --date <YYYY-MM-DD> --code-stdin
 
 Notes:
   Production transport is tsnet; prep builds (!live_tsnet) refuse
@@ -124,7 +125,7 @@ func rejectCredentialArgv(args []string) error {
 			name = name[:i]
 		}
 		switch strings.ToLower(name) {
-		case "token", "password", "passwd", "secret", "authkey", "auth-key",
+		case "token", "password", "passwd", "secret", "authkey", "auth-key", "code",
 			"api-key", "apikey", "ts-authkey", "credential", "credentials":
 			return fmt.Errorf("credential flag --%s refused: credentials must never appear in argv (use --token-stdin or a TTY prompt)", name)
 		}

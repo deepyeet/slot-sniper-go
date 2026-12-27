@@ -964,3 +964,36 @@ func (r CodeRelayResponse) String() string {
 // GoString redacts %#v formatting, which would otherwise render
 // the code field directly.
 func (r CodeRelayResponse) GoString() string { return r.String() }
+
+// ManualCodeSubmitRequest is POST /v1/code-relay/submit (route
+// #58): the owner submits one email auth code read from their
+// own mailbox, bound to the exact pending run/hold/watch/slot/
+// date the executor registered. Code is single-use, RAM-only on
+// the coordinator, never logged or idempotency-cached; String
+// and GoString redact it. The ctl reads it from stdin only.
+type ManualCodeSubmitRequest struct {
+	RunID   string `json:"run_id"`
+	HoldID  string `json:"hold_id"`
+	WatchID string `json:"watch_id"`
+	SlotID  string `json:"slot_id"`
+	Date    string `json:"date"` // YYYY-MM-DD
+	Code    string `json:"code"`
+}
+
+func (r ManualCodeSubmitRequest) String() string {
+	return "ManualCodeSubmitRequest{RunID:" + r.RunID + " HoldID:" + r.HoldID + " Code:[redacted]}"
+}
+
+func (r ManualCodeSubmitRequest) GoString() string { return r.String() }
+
+// Validate reports whether the submit is fully bound. Code
+// shape is validated coordinator-side; here only presence.
+func (r ManualCodeSubmitRequest) Validate() error {
+	if r.RunID == "" || r.HoldID == "" || r.WatchID == "" || r.SlotID == "" || r.Code == "" {
+		return ErrCodeRelayUnavailable
+	}
+	if _, err := time.Parse("2006-01-02", r.Date); err != nil {
+		return ErrCodeRelayUnavailable
+	}
+	return nil
+}

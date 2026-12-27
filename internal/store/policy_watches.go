@@ -1783,3 +1783,17 @@ func (s *Store) CountPendingOutbox(ctx context.Context) (int64, error) {
 	}
 	return n, nil
 }
+
+// EnqueueHelpOutbox enqueues one LOUD help-state notification,
+// deduped by dedupeKey (INSERT OR IGNORE): repeated polls of
+// the same help state notify once. Payload must carry typed
+// state/binding IDs only — never codes or identity material.
+func (s *Store) EnqueueHelpOutbox(ctx context.Context, watchID, dedupeKey, kind string, payload any) error {
+	if watchID == "" || dedupeKey == "" || kind == "" {
+		return fmt.Errorf("%w: help outbox requires watch, dedupe key, kind", ErrInvalidPolicyRequest)
+	}
+	nowMS := s.nowMS()
+	return s.writeTxNamed(ctx, "help_outbox", func(tx *sql.Tx) error {
+		return s.insertOutboxTx(ctx, tx, watchID, dedupeKey, kind, domain.OutboxLoud, payload, nowMS)
+	})
+}

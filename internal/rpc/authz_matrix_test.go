@@ -92,6 +92,7 @@ var expected54 = []expectedRoute{
 	{"POST", "/v1/gates/exec/{episode_id}/report", authz.OpGateReport, expExecutor, false, false},
 	{"POST", "/v1/gates/pull/{episode_id}/observation", authz.OpGatePullObservation, expResponder, false, false},
 	{"POST", "/v1/gates/pull/{episode_id}/actions", authz.OpGatePullActions, expResponder, false, false},
+	{"POST", "/v1/code-relay/submit", authz.OpCodeRelaySubmit, expOwner, false, false},
 }
 
 func sameClassSet(a, b []authz.PrincipalClass) bool {
@@ -112,11 +113,11 @@ func sameClassSet(a, b []authz.PrincipalClass) bool {
 
 func TestRouteTableAuthzMatrixExhaustiveAgentCeilingStill4Ops(t *testing.T) {
 	routes := rpc.RouteTable()
-	if len(routes) != 57 {
-		t.Fatalf("RouteTable has %d routes, want 57", len(routes))
+	if len(routes) != 58 {
+		t.Fatalf("RouteTable has %d routes, want 58", len(routes))
 	}
-	if len(expected54) != 57 {
-		t.Fatalf("expected54 has %d routes, want 57", len(expected54))
+	if len(expected54) != 58 {
+		t.Fatalf("expected54 has %d routes, want 58", len(expected54))
 	}
 	opCount := make(map[authz.Op]int)
 	agentRoutes := 0
@@ -158,8 +159,8 @@ func TestRouteTableAuthzMatrixExhaustiveAgentCeilingStill4Ops(t *testing.T) {
 	if agentRoutes != 4 {
 		t.Errorf("agent_ctl allowed on %d routes, want exactly 4", agentRoutes)
 	}
-	if len(opCount) != 54 {
-		t.Errorf("route table has %d distinct ops, want 54", len(opCount))
+	if len(opCount) != 55 {
+		t.Errorf("route table has %d distinct ops, want 55", len(opCount))
 	}
 	if opCount[authz.OpWatchWrite] != 3 || opCount[authz.OpExecutorAdmin] != 2 {
 		t.Errorf("OpWatchWrite=%d OpExecutorAdmin=%d, want 3 and 2",

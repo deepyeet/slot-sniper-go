@@ -176,6 +176,10 @@ var routeTable = []Route{
 	// #56-#57 (G3): challenge observation/actions.
 	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/observation", Op: authz.OpGatePullObservation, AllowedClasses: responderOnly},
 	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/actions", Op: authz.OpGatePullActions, AllowedClasses: responderOnly},
+	// #58: manual email-code submit. Owner-only, no
+	// Idempotency-Key, never cacheable: the body carries a
+	// single-use code that must never replay.
+	{Method: "POST", Path: "/v1/code-relay/submit", Op: authz.OpCodeRelaySubmit, AllowedClasses: ownerOnly},
 }
 
 // RouteTable returns the 43 routes in table order as a deep copy:

@@ -19,6 +19,7 @@ package coord
 import (
 	"context"
 	"errors"
+	"strconv"
 	"time"
 
 	"slot-sniper/internal/authz"
@@ -38,6 +39,10 @@ type backend struct {
 	// codeRelay is the injected coordinator-tier mailbox
 	// broker for route #43 (nil = fail closed needs_code).
 	codeRelay rpc.CodeRelayFunc
+	// manualCodes is the operator manual-submit registry
+	// (route #58): pending needs_code bindings and RAM-only
+	// single-use submitted codes.
+	manualCodes manualCodeRegistry
 }
 
 var _ rpc.Backend = (*backend)(nil)
@@ -113,8 +118,9 @@ func (b *backend) Status(ctx context.Context, call rpc.Call) (rpc.StatusResponse
 		ActivePolicyHash: hash, TighteningRev: tighteningRev,
 		WatchesByLifecycle: counts.WatchesByLifecycle, RunsByStatus: counts.RunsByStatus,
 		PendingApprovals: counts.PendingApprovals, OpenPauses: counts.OpenPauses,
-		OpenGateEpisodes: counts.OpenGateEpisodes,
-		PendingOutbox:    counts.PendingOutbox, ActiveExecutors: counts.ActiveExecutors,
+		OpenGateEpisodes:  counts.OpenGateEpisodes,
+		NeedsCodeRequests: b.manualCodes.pendingCount(b.clock.Now()),
+		PendingOutbox:     counts.PendingOutbox, ActiveExecutors: counts.ActiveExecutors,
 		RevokedExecutors: counts.RevokedExecutors,
 	}, nil
 }
@@ -635,6 +641,24 @@ func (b *backend) RequestEmailCode(ctx context.Context, call rpc.Call, req rpc.C
 		// learns none of which predicate failed.
 		return rpc.CodeRelayResponse{}, rpc.Forbidden("forbidden")
 	}
+	// Manual relay: register the pending needs_code (first
+	// registration enqueues one LOUD help notification; executor
+	// polls dedupe), then take an operator-submitted code if one
+	// is waiting. This runs only after lease re-validation, so
+	// a fabricated binding can neither register nor consume.
+	if notify, attempt := b.manualCodes.noteRequest(req, now); notify {
+		_ = b.st.EnqueueHelpOutbox(ctx, req.WatchID,
+			"needs_code:"+req.RunID+":"+req.HoldID+":"+strconv.Itoa(attempt), "needs_code",
+			map[string]any{
+				"help_state": "needs_code", "run_id": req.RunID,
+				"hold_id": req.HoldID, "watch_id": req.WatchID,
+				"slot_id": req.SlotID, "date": req.Date,
+				"hold_expires_at": req.HoldExpiresAt.UTC().Format(time.RFC3339),
+			})
+	}
+	if code, ok := b.manualCodes.take(req, now); ok {
+		return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusCode, Code: code}, nil
+	}
 	if b.codeRelay == nil {
 		return needsCode()
 	}
@@ -652,6 +676,30 @@ func (b *backend) RequestEmailCode(ctx context.Context, call rpc.Call, req rpc.C
 		return needsCode()
 	}
 	return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusCode, Code: code}, nil
+}
+
+// SubmitEmailCode is route #58: owner-only manual code submit.
+// The code must match a live pending binding the executor
+// registered (exact run/hold/watch/slot/date), arrive before
+// hold expiry, and be the first submission for that attempt.
+// Errors are typed and generic; the code is never echoed or
+// logged.
+func (b *backend) SubmitEmailCode(ctx context.Context, call rpc.Call, req rpc.ManualCodeSubmitRequest) (rpc.AckResponse, error) {
+	if err := req.Validate(); err != nil {
+		return rpc.AckResponse{}, rpc.BadRequest("code submit is not fully bound")
+	}
+	switch err := b.manualCodes.submit(req, b.clock.Now()); {
+	case err == nil:
+		return ack(), nil
+	case errors.Is(err, ErrManualCodeInvalid):
+		return rpc.AckResponse{}, rpc.BadRequest("code shape invalid")
+	case errors.Is(err, ErrManualCodeConflict):
+		return rpc.AckResponse{}, rpc.Conflict("code already submitted for this hold")
+	case errors.Is(err, ErrManualCodeExpired):
+		return rpc.AckResponse{}, rpc.Conflict("code request expired")
+	default:
+		return rpc.AckResponse{}, rpc.NotFound("no pending code request for this binding")
+	}
 }
 
 // mapStoreError classifies store/authz sentinels into HTTP

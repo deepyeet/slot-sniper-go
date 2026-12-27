@@ -129,6 +129,10 @@ const (
 	// auth code bound to a run/hold. Executor-only; the agent
 	// ceiling does not include it (agent gets 403).
 	OpCodeRelayRequest Op = "code_relay_request"
+	// OpCodeRelaySubmit is route #58: owner submits one manual
+	// email code for an exact pending run/hold binding. Owner-
+	// only; executor/agent/responder all 403.
+	OpCodeRelaySubmit Op = "code_relay_submit"
 	// G1 gate ops (54 routes / 51 ops): six executor, five pull.
 	OpGateOpen          Op = "gate_open"
 	OpGateWait          Op = "gate_wait"
@@ -162,7 +166,7 @@ var allOps = []Op{
 	OpApprovalRequest, OpApprovalPoll, OpPauseOpen, OpPausePoll,
 	OpBudgetReserve, OpBudgetReconcile, OpChangerPrepare,
 	OpChangerReleaseOwn, OpPermitConsume, OpCacheLookup,
-	OpCompilePropose, OpCodeRelayRequest,
+	OpCompilePropose, OpCodeRelayRequest, OpCodeRelaySubmit,
 	OpGateOpen, OpGateWait, OpGateCancel, OpGateCapabilities,
 	OpFlowHealthReport, OpRecordOnceIntent, OpGatePullPending,
 	OpGatePullClaim, OpGatePullHeartbeat, OpGatePullAnswer,
@@ -224,6 +228,7 @@ var opClasses = map[Op]map[PrincipalClass]bool{
 	OpCacheLookup:         {PrincipalClassExecutor: true},
 	OpCompilePropose:      {PrincipalClassExecutor: true},
 	OpCodeRelayRequest:    {PrincipalClassExecutor: true},
+	OpCodeRelaySubmit:     {PrincipalClassOwner: true},
 	OpGateOpen:            {PrincipalClassExecutor: true},
 	OpGateWait:            {PrincipalClassExecutor: true},
 	OpGateCancel:          {PrincipalClassExecutor: true},
