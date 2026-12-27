@@ -10,10 +10,12 @@
 //     hard_deadline is immutable once opened (now + remaining
 //     max_total_pause_ms - total_paused_ms) and heartbeats never
 //     extend it (#7); expiry accumulates exactly the capped wait
-//     into total_paused_ms, records the single coordinator
-//     ObserveHumanWait, enqueues LOUD, and leaves the run
-//     needs_human. Total paused time can therefore never exceed
-//     the run's cap, and expiry never auto-resumes.
+//     into total_paused_ms and records the single coordinator
+//     ObserveHumanWait. G0: a needs_human run with zero unresolved
+//     once steps then expires (NOTICE, unblocking the account);
+//     with an unresolved once step it stays needs_human (LOUD).
+//     Total paused time can therefore never exceed the run's cap,
+//     and expiry never auto-resumes.
 //   - ExpireApprovals / ExpireBudgetReservations: TTL sweeps
 //     (budgets settle expired_assumed_full, so unreconciled spend
 //     keeps counting).
@@ -160,6 +162,9 @@ func (w *Watchdog) TickOnce(ctx context.Context) (TickReport, error) {
 	expiredPauses, err := w.st.ExpireOverduePauses(ctx)
 	report.ExpiredPauseIDs = expiredPauses
 	step("expire overdue pauses", err)
+
+	// G1: gate episode/stage/claim expiry sweep.
+	step("sweep gate episodes", w.st.SweepGateEpisodes(ctx))
 
 	report.ApprovalsExpired, err = w.st.ExpireApprovals(ctx)
 	step("expire approvals", err)

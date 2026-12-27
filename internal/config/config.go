@@ -60,23 +60,38 @@ import (
 // UserLogin and AllowedNodeIDs must be empty.
 type PrincipalBinding struct {
 	ID             string   `toml:"id" json:"id"`
-	Class          string   `toml:"class" json:"class"` // "owner" | "agent_ctl"
+	Class          string   `toml:"class" json:"class"` // "owner" | "agent_ctl" | "gate_responder"
 	UserLogin      string   `toml:"user_login,omitempty" json:"user_login,omitempty"`
 	RequiredTag    string   `toml:"required_tag,omitempty" json:"required_tag,omitempty"`
 	NodeID         string   `toml:"node_id,omitempty" json:"node_id,omitempty"`
 	AllowedNodeIDs []string `toml:"allowed_node_ids,omitempty" json:"allowed_node_ids,omitempty"`
 	Accounts       []string `toml:"accounts" json:"accounts"` // [] == none; ["*"] == sole wildcard
+	// Gate responder fields (G1, OD-1 enrollment prep): scoped
+	// pull principal answering only GateTypes as ResponderClass.
+	// BearerSHA256 is the hex SHA-256 of the 256-bit bearer (hash
+	// only, never the bearer); Prev is the dual-slot rotation
+	// hash with expiry <=24h. Enrollment/keys are owner actions.
+	ResponderClass      string   `toml:"responder_class,omitempty" json:"responder_class,omitempty"`
+	GateTypes           []string `toml:"gate_types,omitempty" json:"gate_types,omitempty"`
+	BearerSHA256        string   `toml:"bearer_sha256,omitempty" json:"bearer_sha256,omitempty"`
+	BearerPrevSHA256    string   `toml:"bearer_prev_sha256,omitempty" json:"bearer_prev_sha256,omitempty"`
+	BearerPrevExpiresMS int64    `toml:"bearer_prev_expires_ms,omitempty" json:"bearer_prev_expires_ms,omitempty"`
 }
 
 // Principal classes accepted in CoordConfig.Principals.
 const (
-	ClassOwner    = "owner"
-	ClassAgentCtl = "agent_ctl"
+	ClassOwner         = "owner"
+	ClassAgentCtl      = "agent_ctl"
+	ClassGateResponder = "gate_responder"
 )
 
 // RequiredAgentCtlTag is the only tag an agent_ctl binding may
 // require; anything else would widen the bounded-agent ceiling.
 const RequiredAgentCtlTag = "tag:p-ss-agent-ctl"
+
+// RequiredGateResponderTag is the only tag a gate_responder
+// binding may require (separate tailnet identity, §2.5).
+const RequiredGateResponderTag = "tag:p-ss-gate-responder"
 
 // CodeRelaySourceNone is the only code_relay_source value with
 // an implementation today: no mailbox source, relay fails
@@ -111,11 +126,28 @@ type CoordConfig struct {
 	// redacts verification codes), so any other value is a
 	// config error rather than fake wiring. With "none" the
 	// relay fails closed typed needs_code.
-	CodeRelaySource   string                 `toml:"code_relay_source,omitempty"`
-	WebhookURL        string                 `toml:"webhook_url,omitempty"`
-	WebhookAllowHosts []string               `toml:"webhook_allow_hosts,omitempty"`
-	Principals        []PrincipalBinding     `toml:"principals"`
-	Retention         domain.RetentionConfig `toml:"retention"`
+	CodeRelaySource   string   `toml:"code_relay_source,omitempty"`
+	WebhookURL        string   `toml:"webhook_url,omitempty"`
+	WebhookAllowHosts []string `toml:"webhook_allow_hosts,omitempty"`
+	// WebhookHMACSecretFile (G3 OD-3): 0600/0640 file holding
+	// the webhook signing secret. Empty = webhook unavailable
+	// for human-push (fail-closed); secret never in config/log.
+	WebhookHMACSecretFile string `toml:"webhook_hmac_secret_file,omitempty"`
+	// AIHarnessEndpoint/CostCap (G3 OD-2): empty endpoint =
+	// AI stage unavailable (default, fail-closed). Endpoint
+	// without a positive cost cap is invalid config.
+	AIHarnessEndpoint     string                 `toml:"ai_harness_endpoint,omitempty"`
+	AIHarnessCostCapMinor int64                  `toml:"ai_harness_cost_cap_minor,omitempty"`
+	Principals            []PrincipalBinding     `toml:"principals"`
+	Retention             domain.RetentionConfig `toml:"retention"`
+	// GateRoutes overrides shipped gate routing (G1 §2.3);
+	// empty means domain.DefaultGateRoutes(). Floor-validated
+	// at load.
+	GateRoutes []domain.GateRoute `toml:"gate_routes,omitempty"`
+	// HumanCompletionSurfaceDeclared records that the owner has
+	// a declared completion surface for human_push challenges
+	// (OD-4). False (default) makes the human stage unavailable.
+	HumanCompletionSurfaceDeclared bool `toml:"human_completion_surface_declared,omitempty"`
 }
 
 // ExecConfig is an executor node's static configuration.

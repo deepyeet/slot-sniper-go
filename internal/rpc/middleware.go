@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/subtle"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"net/http"
 	"sort"
 	"strings"
+	"time"
 
 	"slot-sniper/internal/authz"
 	"slot-sniper/internal/transport"
@@ -359,6 +361,15 @@ func (m *mux) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Step 4c (G1): pull responders must also present the scoped
+	// bearer (hash-only config, dual-slot rotation). Checked
+	// before body read; bearer never logged. A bearer presented
+	// by any other class is refused rather than ignored.
+	if !validGateBearer(principal, r.Header.Values("Authorization"), time.Now().UnixMilli()) {
+		writeAPIError(tracked, http.StatusForbidden, CodeForbidden, "forbidden", requestID)
+		return
+	}
+
 	// Step 5a: content type. POST routes take exactly one JSON
 	// object; GET routes take no body at all.
 	if route.Method == http.MethodPost {
@@ -536,12 +547,42 @@ func classMatchesPeerShape(class authz.PrincipalClass, peer transport.PeerIdenti
 	case authz.PrincipalClassOwner:
 		return len(peer.Tags) == 0 && peer.UserLogin != ""
 	case authz.PrincipalClassExecutor:
-		return peer.HasTag(transport.TagExec) && !peer.HasTag(transport.TagAgentCtl)
+		return peer.HasTag(transport.TagExec) && !peer.HasTag(transport.TagAgentCtl) && !peer.HasTag(transport.TagGateResponder)
 	case authz.PrincipalClassAgent:
-		return peer.HasTag(transport.TagAgentCtl) && !peer.HasTag(transport.TagExec)
+		return peer.HasTag(transport.TagAgentCtl) && !peer.HasTag(transport.TagExec) && !peer.HasTag(transport.TagGateResponder)
+	case authz.PrincipalClassGateResponder:
+		return peer.HasTag(transport.TagGateResponder) && !peer.HasTag(transport.TagExec) && !peer.HasTag(transport.TagAgentCtl)
 	default:
 		return false
 	}
+}
+
+// validGateBearer enforces the G1 pull bearer: exactly one
+// "Bearer <token>" header whose SHA-256 matches the principal's
+// current hash, or the previous hash before its expiry (<=24h
+// rotation window enforced at enrollment/config review).
+// Non-responder principals must present no Authorization header.
+func validGateBearer(p authz.Principal, values []string, nowMS int64) bool {
+	if p.Class != authz.PrincipalClassGateResponder {
+		return len(values) == 0
+	}
+	if len(values) != 1 {
+		return false
+	}
+	token, ok := strings.CutPrefix(values[0], "Bearer ")
+	if !ok || token == "" || strings.ContainsAny(token, " \t\r\n") {
+		return false
+	}
+	sum := sha256.Sum256([]byte(token))
+	got := hex.EncodeToString(sum[:])
+	if p.BearerSHA256 != "" && subtle.ConstantTimeCompare([]byte(got), []byte(p.BearerSHA256)) == 1 {
+		return true
+	}
+	if p.BearerPrevSHA256 != "" && p.BearerPrevExpiresMS > nowMS &&
+		subtle.ConstantTimeCompare([]byte(got), []byte(p.BearerPrevSHA256)) == 1 {
+		return true
+	}
+	return false
 }
 
 // isAuthzSentinel reports whether err is one of the authz denial

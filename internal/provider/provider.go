@@ -37,6 +37,7 @@ type EndpointSpec struct {
 	PathPattern   string
 	IsDestructive bool
 	IsPayment     bool
+	CaptureSafe   bool // G4b, default false
 	Provenance    domain.FixtureProvenance
 	SourceNote    string
 }
@@ -55,6 +56,7 @@ func ToEndpointRules(specs []EndpointSpec) []driver.EndpointRule {
 			PathPattern:   s.PathPattern,
 			IsDestructive: s.IsDestructive,
 			IsPayment:     s.IsPayment,
+			CaptureSafe:   s.CaptureSafe,
 		})
 	}
 	return rules

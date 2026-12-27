@@ -880,6 +880,10 @@ func (s *Store) CompleteRun(ctx context.Context, nodeID, leaseID string, gen int
 				return 0, ackResponse{}, fmt.Errorf("%w: %s", ErrInvalidRunTransition, status)
 			}
 
+			// G1: gate episodes die with the completed run.
+			if err := s.CancelRunGatesTx(ctx, tx, runID, "run_completed", nowMS); err != nil {
+				return 0, ackResponse{}, err
+			}
 			if err := burnAndResetLeaseTx(ctx, tx, run.WatchID, nowMS); err != nil {
 				return 0, ackResponse{}, err
 			}
@@ -895,9 +899,12 @@ func (s *Store) CompleteRun(ctx context.Context, nodeID, leaseID string, gen int
 
 // OwnerClearRun is the owner intervention for a stuck run (R4-4):
 // orphaned / partial_effects_blocked / change_slot_lost_needs_human
-// -> cancelled_by_owner with retention, unresolved steps failed,
-// optional stand_down -> watching, audit row. It never touches the
-// changer lease or delete permits; those have their own owner path.
+// / needs_human (G0: closes the needs_human deadlock — previously
+// no exit existed) -> cancelled_by_owner with retention, open
+// pauses cancelled, unused assistance tokens invalidated,
+// unresolved steps failed, optional stand_down -> watching, audit
+// row. It never touches the changer lease or delete permits;
+// those have their own owner path.
 func (s *Store) OwnerClearRun(ctx context.Context, ownerID, runID, reasonCode string, resumeWatch bool, idem *IdemMeta) (IdemReplay, error) {
 	if ownerID == "" || runID == "" || reasonCode == "" {
 		return IdemReplay{}, fmt.Errorf("%w: ownerID, runID and reasonCode required", ErrInvalidRunRequest)
@@ -911,7 +918,7 @@ func (s *Store) OwnerClearRun(ctx context.Context, ownerID, runID, reasonCode st
 			}
 			switch run.Status {
 			case domain.StatusOrphaned, domain.StatusPartialEffectsBlocked,
-				domain.StatusChangeSlotLostNeedsHuman:
+				domain.StatusChangeSlotLostNeedsHuman, domain.StatusNeedsHuman:
 			default:
 				return 0, ackResponse{}, fmt.Errorf("%w: status %s", ErrRunNotOwnerClearable, run.Status)
 			}
@@ -928,6 +935,21 @@ func (s *Store) OwnerClearRun(ctx context.Context, ownerID, runID, reasonCode st
 				  WHERE run_id = ? AND status IN ('intent_dispatched', 'ambiguous')`,
 				nowMS, runID); err != nil {
 				return 0, ackResponse{}, fmt.Errorf("store: owner-clear steps: %w", err)
+			}
+			// G0: cancel open pauses and invalidate unused
+			// assistance tokens so no resume path survives the
+			// clear (token expiry collapses to now, the same
+			// invalidation IssueAssistanceToken uses).
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE pauses SET status = 'cancelled'
+				  WHERE run_id = ? AND status = 'open'`, runID); err != nil {
+				return 0, ackResponse{}, fmt.Errorf("store: owner-clear pauses: %w", err)
+			}
+			if _, err := tx.ExecContext(ctx,
+				`UPDATE assistance_tokens SET expires_at_ms = ?
+				  WHERE run_id = ? AND used_at_ms IS NULL AND expires_at_ms > ?`,
+				nowMS, runID, nowMS); err != nil {
+				return 0, ackResponse{}, fmt.Errorf("store: owner-clear tokens: %w", err)
 			}
 			if resumeWatch {
 				if _, err := tx.ExecContext(ctx,
@@ -1108,11 +1130,17 @@ func (s *Store) PollPause(ctx context.Context, nodeID, pauseID string) (state.Pa
 
 // ExpireOverduePauses is the watchdog sweep: every open pause at or
 // past its immutable hard_deadline becomes expired, the run's
-// total_paused_ms accumulates the capped wait, the single
-// coordinator ObserveHumanWait is recorded, and a LOUD outbox row is
-// enqueued. The run stays needs_human (blocking) — expiry never
-// auto-resumes and never terminalizes a possibly-ambiguous run.
-// Requires a synchronized clock, like SweepExpiredLeases.
+// total_paused_ms accumulates the capped wait, and the single
+// coordinator ObserveHumanWait is recorded. G0 exit rule for a
+// needs_human run: with zero unresolved once steps
+// (intent_dispatched/ambiguous) the run terminalizes as expired
+// with retention and ONE NOTICE outbox (dedupe
+// pause_expired_run_unblocked:<run_id>), unblocking
+// (provider, account_id); with an unresolved once step it stays
+// needs_human and ONE LOUD outbox demands manual verify +
+// ctl owner-clear — an expired pause NEVER auto-clears a possibly
+// ambiguous once step. Requires a synchronized clock, like
+// SweepExpiredLeases.
 func (s *Store) ExpireOverduePauses(ctx context.Context) ([]string, error) {
 	if err := s.checkClockSync(); err != nil {
 		return nil, err
@@ -1167,12 +1195,53 @@ func (s *Store) ExpireOverduePauses(ctx context.Context) ([]string, error) {
 				  WHERE run_id = ?`, waitMS, nowMS, p.RunID); err != nil {
 				return fmt.Errorf("store: accumulate paused ms: %w", err)
 			}
-			if err := s.insertOutboxTx(ctx, tx, p.WatchID,
-				driftOutboxDedupeKey(p.WatchID, p.RunID, "pause_expired"),
-				"pause_expired", domain.OutboxLoud,
-				map[string]string{"pause_id": p.PauseID, "run_id": p.RunID, "watch_id": p.WatchID},
-				nowMS); err != nil {
-				return err
+			var runStatus string
+			if err := tx.QueryRowContext(ctx,
+				`SELECT status FROM runs WHERE run_id = ?`, p.RunID).Scan(&runStatus); err != nil {
+				return fmt.Errorf("store: load run for pause expiry: %w", err)
+			}
+			if runStatus != string(domain.StatusNeedsHuman) {
+				if err := s.insertOutboxTx(ctx, tx, p.WatchID,
+					driftOutboxDedupeKey(p.WatchID, p.RunID, "pause_expired"),
+					"pause_expired", domain.OutboxLoud,
+					map[string]string{"pause_id": p.PauseID, "run_id": p.RunID, "watch_id": p.WatchID},
+					nowMS); err != nil {
+					return err
+				}
+			} else {
+				var unresolvedOnce int64
+				if err := tx.QueryRowContext(ctx,
+					`SELECT COUNT(*) FROM run_steps
+					  WHERE run_id = ? AND idempotency_class = 'once'
+					    AND status IN ('intent_dispatched', 'ambiguous')`,
+					p.RunID).Scan(&unresolvedOnce); err != nil {
+					return fmt.Errorf("store: count unresolved once steps: %w", err)
+				}
+				if unresolvedOnce == 0 {
+					if _, err := tx.ExecContext(ctx,
+						`UPDATE runs SET status = 'expired', retain_until_ms = ?,
+						        updated_at_ms = ?
+						  WHERE run_id = ? AND status = 'needs_human'`,
+						s.runsRetainUntilMS(nowMS), nowMS, p.RunID); err != nil {
+						return fmt.Errorf("store: expire needs_human run: %w", err)
+					}
+					if err := s.insertOutboxTx(ctx, tx, p.WatchID,
+						"pause_expired_run_unblocked:"+p.RunID,
+						"pause_expired_run_unblocked", domain.OutboxNotice,
+						map[string]string{"pause_id": p.PauseID, "run_id": p.RunID, "watch_id": p.WatchID},
+						nowMS); err != nil {
+						return err
+					}
+				} else {
+					if err := s.insertOutboxTx(ctx, tx, p.WatchID,
+						"pause_expired_once_blocked:"+p.RunID,
+						"pause_expired_once_blocked", domain.OutboxLoud,
+						map[string]string{"pause_id": p.PauseID, "run_id": p.RunID, "watch_id": p.WatchID,
+							"message": "Unresolved once-step on expired pause; manual verify + ctl owner-clear required"},
+						nowMS); err != nil {
+						return err
+					}
+				}
 			}
 			expired = append(expired, p.PauseID)
 			waits = append(waits, humanWait{p.Provider, time.Duration(waitMS) * time.Millisecond})

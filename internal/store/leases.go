@@ -1754,6 +1754,10 @@ func (s *Store) ForceReleaseLease(ctx context.Context, ownerID, watchID string, 
 				if n, err := res.RowsAffected(); err == nil && n == 1 {
 					cancelledRun = lease.ActiveRunID.String
 				}
+				// G1: gate episodes die with the lease.
+				if err := s.CancelRunGatesTx(ctx, tx, lease.ActiveRunID.String, "force_release", nowMS); err != nil {
+					return 0, ackResponse{}, err
+				}
 			}
 			if _, err := tx.ExecContext(ctx,
 				`UPDATE leases SET phase = 'idle', holder_node_id = NULL, active_run_id = NULL,
@@ -1824,6 +1828,12 @@ func (s *Store) SweepExpiredLeases(ctx context.Context) ([]string, error) {
 			}
 			if runID != "" {
 				orphaned = append(orphaned, runID)
+			}
+			// G1: gate episodes die with the expired lease.
+			if lease.ActiveRunID.Valid && lease.ActiveRunID.String != "" {
+				if err := s.CancelRunGatesTx(ctx, tx, lease.ActiveRunID.String, "lease_expired", nowMS); err != nil {
+					return err
+				}
 			}
 			if err := resetLeaseIdleTx(ctx, tx, lease.WatchID, nowMS); err != nil {
 				return err

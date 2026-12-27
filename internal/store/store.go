@@ -111,6 +111,28 @@ type Store struct {
 
 	mu     sync.Mutex
 	closed bool
+
+	// Gates/flows G1 state: route config (defaults until coord
+	// wiring sets owner config), human-stage availability, dual-
+	// clock episode anchors, and RAM-only mailbox answer values
+	// (never persisted; wiped on delivery/close/restart).
+	gateMu         sync.Mutex
+	gateRoutes     []domain.GateRoute
+	humanSurface   bool
+	humanChannel   bool
+	episodeAnchors map[string]gateAnchor
+	gateAnswers    map[string]domain.GateSecretValue
+	// G2 mailbox RAM: criteria, rejected hashes, attempts.
+	mailboxCriteria map[string]domain.MailboxCriteria
+	mailboxRejected map[string]map[string]bool
+	mailboxAttempts map[string]int
+	// G3 challenge RAM: observation ring, pending actions,
+	// advisory claims, event sequence for WaitGate cursor.
+	challengeObs     map[string][]byte
+	challengeActions map[string]*pendingChallengeAction
+	challengeClaimed map[string]bool
+	gateEventSeq     map[string]int64
+	gateEventKind    map[string]string
 }
 
 // Open creates or opens the coordinator database at dbPath, applies
@@ -163,6 +185,9 @@ func Open(ctx context.Context, dbPath string, clk domain.Clock, mono domain.Mono
 		ttlCfg:           ttlCfg,
 		metrics:          metrics,
 		processStartMono: mono.NowMono(),
+		gateRoutes:       domain.DefaultGateRoutes(),
+		episodeAnchors:   make(map[string]gateAnchor),
+		gateAnswers:      make(map[string]domain.GateSecretValue),
 	}
 
 	writer, err := sql.Open("sqlite", writerDSN(absPath))
@@ -208,6 +233,14 @@ func Open(ctx context.Context, dbPath string, clk domain.Clock, mono domain.Mono
 		_ = reader.Close()
 		_ = writer.Close()
 		return nil, fmt.Errorf("store: chmod db file: %w", err)
+	}
+	// G1 restart fate (F13): synchronous in-hold gate episodes
+	// whose RAM state vanished are cancelled coord_restart;
+	// owner-class async episodes persist.
+	if err := s.CancelOpenGatesOnStartup(ctx); err != nil {
+		_ = reader.Close()
+		_ = writer.Close()
+		return nil, err
 	}
 	return s, nil
 }

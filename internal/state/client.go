@@ -43,4 +43,13 @@ type Client interface {
 	ReleaseChangerOwn(ctx context.Context, leaseID string, gen int64, runID, changerLeaseID string) error
 	LookupBoundCache(ctx context.Context, leaseID string, gen int64, watchID, provider, accountID, actionKey, paramsHash, targetHash string) (*CacheEntry, bool, error)
 	ProposeCompileDown(ctx context.Context, runID string, stepSeq int, actionKey string, recipe CompileRecipe) (string, error)
+	// G1 executor gate ops. Partition: all fail closed (no
+	// journaling); a gate answer is never guessed offline.
+	OpenGate(ctx context.Context, req OpenGateReq) (GateEpisodeRecord, error)
+	WaitGate(ctx context.Context, episodeID string, waitMS int64) (GateWaitResult, error)
+	CancelGate(ctx context.Context, episodeID, reason string) (GateEpisodeRecord, error)
+	GateCapabilities(ctx context.Context, gateType domain.GateType, provider, watchID string) (GateCapabilities, error)
+	ReportFlowHealth(ctx context.Context, report FlowHealthReport) (bool, error)
+	RecordOnceIntent(ctx context.Context, leaseID string, gen int64, runID, stepKey string) (int64, error)
+	GateReport(ctx context.Context, episodeID string, in GateReportInput) (GateEpisodeRecord, error)
 }

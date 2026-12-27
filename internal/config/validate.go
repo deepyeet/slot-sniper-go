@@ -1,11 +1,14 @@
 package config
 
 import (
+	"encoding/hex"
 	"fmt"
 	"net"
 	"net/url"
 	"strconv"
 	"strings"
+
+	"slot-sniper/internal/domain"
 )
 
 // Validate reports whether c is a coherent coordinator config.
@@ -57,8 +60,33 @@ func (c *CoordConfig) Validate() error {
 	if err := validateWebhook(c.WebhookURL, c.WebhookAllowHosts); err != nil {
 		return err
 	}
+	if c.WebhookHMACSecretFile != "" {
+		if c.WebhookURL == "" {
+			return invalidf("webhook_hmac_secret_file set without webhook_url")
+		}
+		if err := requirePath("webhook_hmac_secret_file", c.WebhookHMACSecretFile); err != nil {
+			return err
+		}
+	}
+	if c.AIHarnessCostCapMinor < 0 {
+		return invalidf("ai_harness_cost_cap_minor must be non-negative")
+	}
+	if c.AIHarnessEndpoint != "" {
+		u, err := url.Parse(c.AIHarnessEndpoint)
+		if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
+			return invalidf("ai_harness_endpoint must be an https URL without userinfo")
+		}
+		if c.AIHarnessCostCapMinor <= 0 {
+			return invalidf("ai_harness_endpoint requires positive ai_harness_cost_cap_minor (OD-2)")
+		}
+	}
 	if err := c.Retention.Validate(); err != nil {
 		return err
+	}
+	if len(c.GateRoutes) > 0 {
+		if err := domain.ValidateGateRoutes(c.GateRoutes); err != nil {
+			return invalidf("gate_routes: %v", err)
+		}
 	}
 	return validatePrincipals(c.Principals)
 }
@@ -142,6 +170,9 @@ func (b PrincipalBinding) Validate() error {
 	}
 	switch b.Class {
 	case ClassOwner:
+		if b.ResponderClass != "" || len(b.GateTypes) != 0 || b.BearerSHA256 != "" || b.BearerPrevSHA256 != "" {
+			return invalidf("principals gate responder fields must be empty for owner")
+		}
 		if b.RequiredTag != "" {
 			return invalidf("principals.required_tag must be empty for owner")
 		}
@@ -165,6 +196,9 @@ func (b PrincipalBinding) Validate() error {
 		}
 		return validateIDList("principals.allowed_node_ids", b.AllowedNodeIDs)
 	case ClassAgentCtl:
+		if b.ResponderClass != "" || len(b.GateTypes) != 0 || b.BearerSHA256 != "" || b.BearerPrevSHA256 != "" {
+			return invalidf("principals gate responder fields must be empty for agent_ctl")
+		}
 		if b.UserLogin != "" {
 			return invalidf("principals.user_login must be empty for agent_ctl")
 		}
@@ -175,11 +209,61 @@ func (b PrincipalBinding) Validate() error {
 			return invalidf("principals.required_tag must be %q for agent_ctl", RequiredAgentCtlTag)
 		}
 		return requireID("principals.node_id", b.NodeID)
+	case ClassGateResponder:
+		if b.UserLogin != "" {
+			return invalidf("principals.user_login must be empty for gate_responder")
+		}
+		if len(b.AllowedNodeIDs) != 0 {
+			return invalidf("principals.allowed_node_ids must be empty for gate_responder (use node_id)")
+		}
+		if b.RequiredTag != RequiredGateResponderTag {
+			return invalidf("principals.required_tag must be %q for gate_responder", RequiredGateResponderTag)
+		}
+		if err := requireID("principals.node_id", b.NodeID); err != nil {
+			return err
+		}
+		rc := domain.ResponderClass(b.ResponderClass)
+		if !rc.IsPull() {
+			return invalidf("principals.responder_class must be a pull class for gate_responder")
+		}
+		if len(b.GateTypes) == 0 {
+			return invalidf("principals.gate_types is required non-empty for gate_responder")
+		}
+		seen := map[string]bool{}
+		for _, gt := range b.GateTypes {
+			t := domain.GateType(gt)
+			if err := t.Validate(); err != nil {
+				return invalidf("principals.gate_types: %v", err)
+			}
+			if seen[gt] {
+				return invalidf("principals.gate_types contains a duplicate entry")
+			}
+			seen[gt] = true
+			if domain.FloorFor(t) != domain.FloorScopedPrincipal {
+				return invalidf("principals.gate_types %q is not scoped-principal floor; pull responders cannot be scoped to it", gt)
+			}
+			if !domain.ResponderCanFloor(rc, domain.FloorScopedPrincipal) {
+				return invalidf("principals.responder_class cannot answer scoped-principal floor")
+			}
+		}
+		if !validSHA256Hex(b.BearerSHA256) {
+			return invalidf("principals.bearer_sha256 must be 64 lowercase hex chars")
+		}
+		if (b.BearerPrevSHA256 == "") != (b.BearerPrevExpiresMS == 0) {
+			return invalidf("principals.bearer_prev_sha256 and bearer_prev_expires_ms must be set together")
+		}
+		if b.BearerPrevSHA256 != "" && !validSHA256Hex(b.BearerPrevSHA256) {
+			return invalidf("principals.bearer_prev_sha256 must be 64 lowercase hex chars")
+		}
+		if b.BearerPrevExpiresMS < 0 {
+			return invalidf("principals.bearer_prev_expires_ms must be non-negative")
+		}
+		return nil
 	default:
 		// Includes class "executor": executor identity has a
 		// single authority in PolicySpec.Executors (R3-5), and a
 		// second static binding here could diverge from it.
-		return invalidf("principals.class must be %q or %q", ClassOwner, ClassAgentCtl)
+		return invalidf("principals.class must be %q, %q or %q", ClassOwner, ClassAgentCtl, ClassGateResponder)
 	}
 }
 
@@ -202,6 +286,11 @@ func validatePrincipals(principals []PrincipalBinding) error {
 		case ClassAgentCtl:
 			if agentNodeIDs[b.NodeID] {
 				return invalidf("principals[%d].node_id duplicates another agent_ctl binding", i)
+			}
+			agentNodeIDs[b.NodeID] = true
+		case ClassGateResponder:
+			if agentNodeIDs[b.NodeID] {
+				return invalidf("principals[%d].node_id duplicates another tagged binding", i)
 			}
 			agentNodeIDs[b.NodeID] = true
 		}
@@ -394,4 +483,12 @@ func requirePort(name, port string) error {
 		return invalidf("%s port must be numeric in 1..65535", name)
 	}
 	return nil
+}
+
+func validSHA256Hex(s string) bool {
+	if len(s) != 64 || s != strings.ToLower(s) {
+		return false
+	}
+	b, err := hex.DecodeString(s)
+	return err == nil && len(b) == 32
 }

@@ -1295,3 +1295,113 @@ func (c *Client) ProposeCompileDown(ctx context.Context, runID string, stepSeq i
 	}
 	return approvalID, err
 }
+
+// --- G1 executor gate ops: fail closed partitioned, never
+// journaled, never guessed offline ---
+
+func (c *Client) OpenGate(ctx context.Context, req state.OpenGateReq) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	req.RouteOverride = nil // coordinator-internal only; never on wire
+	resp, err := c.rpc.OpenGate(ctx, rpc.OpenGateRequestFromState(req))
+	if err != nil {
+		if isTransient(err) {
+			return state.GateEpisodeRecord{}, fmt.Errorf("%w: open gate: %v", ErrPartitioned, err)
+		}
+		return state.GateEpisodeRecord{}, err
+	}
+	return resp.Episode.ToRecord(), nil
+}
+
+func (c *Client) WaitGate(ctx context.Context, episodeID string, waitMS int64) (state.GateWaitResult, error) {
+	if err := c.ready(); err != nil {
+		return state.GateWaitResult{}, err
+	}
+	resp, err := c.rpc.WaitGate(ctx, episodeID, waitMS)
+	if err != nil {
+		if isTransient(err) {
+			return state.GateWaitResult{}, fmt.Errorf("%w: wait gate: %v", ErrPartitioned, err)
+		}
+		return state.GateWaitResult{}, err
+	}
+	out := state.GateWaitResult{Episode: resp.Episode.ToRecord(), HasAnswerValue: resp.HasAnswerValue,
+		EventSeq: resp.EventSeq, EventKind: resp.EventKind, PendingAction: resp.PendingAction}
+	if resp.HasAnswerValue {
+		out.AnswerValue = domain.GateSecretValue(resp.AnswerValue)
+	}
+	return out, nil
+}
+
+func (c *Client) CancelGate(ctx context.Context, episodeID, reason string) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	resp, err := c.rpc.CancelGate(ctx, episodeID, reason)
+	if err != nil {
+		if isTransient(err) {
+			return state.GateEpisodeRecord{}, fmt.Errorf("%w: cancel gate: %v", ErrPartitioned, err)
+		}
+		return state.GateEpisodeRecord{}, err
+	}
+	return resp.Episode.ToRecord(), nil
+}
+
+func (c *Client) GateCapabilities(ctx context.Context, gateType domain.GateType, provider, watchID string) (state.GateCapabilities, error) {
+	if err := c.ready(); err != nil {
+		return state.GateCapabilities{}, err
+	}
+	resp, err := c.rpc.GateCapabilities(ctx, rpc.GateCapabilitiesRequest{GateType: gateType, Provider: provider, WatchID: watchID})
+	if err != nil {
+		if isTransient(err) {
+			return state.GateCapabilities{}, fmt.Errorf("%w: gate capabilities: %v", ErrPartitioned, err)
+		}
+		return state.GateCapabilities{}, err
+	}
+	return resp.ToState(), nil
+}
+
+func (c *Client) ReportFlowHealth(ctx context.Context, report state.FlowHealthReport) (bool, error) {
+	if err := c.ready(); err != nil {
+		return false, err
+	}
+	resp, err := c.rpc.ReportFlowHealth(ctx, rpc.FlowHealthRequest{
+		Provider: report.Provider, StateID: report.StateID, Reason: report.Reason,
+		IsCritical: report.IsCritical, Matched: report.Matched,
+	})
+	if err != nil {
+		if isTransient(err) {
+			return false, fmt.Errorf("%w: flow health: %v", ErrPartitioned, err)
+		}
+		return false, err
+	}
+	return resp.Demoted, nil
+}
+
+func (c *Client) RecordOnceIntent(ctx context.Context, leaseID string, gen int64, runID, stepKey string) (int64, error) {
+	if err := c.ready(); err != nil {
+		return 0, err
+	}
+	resp, err := c.rpc.RecordOnceIntent(ctx, rpc.OnceIntentRequest{LeaseID: leaseID, LeaseGen: gen, RunID: runID, StepKey: stepKey})
+	if err != nil {
+		if isTransient(err) {
+			return 0, fmt.Errorf("%w: record once intent: %v", ErrPartitioned, err)
+		}
+		return 0, err
+	}
+	return resp.RecordedAtMS, nil
+}
+
+func (c *Client) GateReport(ctx context.Context, episodeID string, in state.GateReportInput) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	resp, err := c.rpc.GateReport(ctx, episodeID, rpc.GateReportRequestFromState(in))
+	if err != nil {
+		if isTransient(err) {
+			return state.GateEpisodeRecord{}, fmt.Errorf("%w: gate report: %v", ErrPartitioned, err)
+		}
+		return state.GateEpisodeRecord{}, err
+	}
+	return resp.Episode.ToRecord(), nil
+}

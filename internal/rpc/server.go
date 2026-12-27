@@ -76,49 +76,63 @@ func NewHTTPServer(handler http.Handler) *http.Server {
 func (s *server) handlers() map[string]http.Handler {
 	b := s.backend
 	return map[string]http.Handler{
-		"GET /v1/health":                  getHandler(s, b.Health),
-		"GET /v1/status":                  getHandler(s, b.Status),
-		"GET /v1/metrics":                 getHandler(s, b.Metrics),
-		"GET /v1/watches":                 getHandler(s, b.Watches),
-		"GET /v1/runs/{run_id}":           pathHandler(s, "run_id", b.Run),
-		"POST /v1/watches/upsert":         postHandler(s, b.UpsertWatch),
-		"POST /v1/watches/pause":          postHandler(s, b.PauseWatch),
-		"POST /v1/watches/resume":         postHandler(s, b.ResumeWatch),
-		"POST /v1/policy/apply":           postHandler(s, b.ApplyPolicy),
-		"POST /v1/executors/register":     postHandler(s, b.RegisterExecutor),
-		"POST /v1/executors/revoke":       postHandler(s, b.RevokeExecutor),
-		"POST /v1/leases/force-release":   postHandler(s, b.ForceReleaseLease),
-		"POST /v1/changer/force-release":  postHandler(s, b.ForceReleaseChanger),
-		"POST /v1/runs/owner-clear":       postHandler(s, b.OwnerClearRun),
-		"POST /v1/approvals/decide":       postHandler(s, b.DecideApproval),
-		"POST /v1/cache/approve-compile":  postHandler(s, b.ApproveCompile),
-		"POST /v1/pauses/issue-token":     postHandler(s, b.IssuePauseToken),
-		"POST /v1/pauses/resume":          postHandler(s, b.ResumePause),
-		"GET /v1/exec/sync":               getHandler(s, b.ExecSync),
-		"POST /v1/policy/ack":             postHandler(s, b.AckPolicy),
-		"POST /v1/exec/metrics":           postHandler(s, b.ExecMetrics),
-		"POST /v1/leases/claim-poll":      postHandler(s, b.ClaimPoll),
-		"POST /v1/leases/claim-resume":    postHandler(s, b.ClaimResume),
-		"POST /v1/leases/renew":           postHandler(s, b.RenewLease),
-		"POST /v1/leases/promote-saga":    postHandler(s, b.PromoteSaga),
-		"POST /v1/leases/release":         postHandler(s, b.ReleaseLease),
-		"POST /v1/observations":           postHandler(s, b.ReportObservation),
-		"POST /v1/runs/step-intent":       postHandler(s, b.StepIntent),
-		"POST /v1/runs/step-attempt":      postHandler(s, b.StepAttempt),
-		"POST /v1/runs/complete":          postHandler(s, b.CompleteRun),
-		"POST /v1/runs/reconcile":         postHandler(s, b.ReconcileRun),
-		"POST /v1/approvals/request":      postHandler(s, b.RequestApproval),
-		"GET /v1/approvals/{approval_id}": pathHandler(s, "approval_id", b.PollApproval),
-		"POST /v1/pauses/open":            postHandler(s, b.OpenPause),
-		"GET /v1/pauses/{pause_id}":       pathHandler(s, "pause_id", b.PollPause),
-		"POST /v1/budgets/reserve":        postHandler(s, b.ReserveBudget),
-		"POST /v1/budgets/reconcile":      postHandler(s, b.ReconcileBudget),
-		"POST /v1/changer/prepare":        postHandler(s, b.PrepareChanger),
-		"POST /v1/changer/release":        postHandler(s, b.ReleaseChanger),
-		"POST /v1/permits/consume":        postHandler(s, b.ConsumePermit),
-		"POST /v1/cache/lookup":           postHandler(s, b.LookupCache),
-		"POST /v1/cache/propose-compile":  postHandler(s, b.ProposeCompile),
-		"POST /v1/code-relay/request":     postHandler(s, b.RequestEmailCode),
+		"GET /v1/health":                               getHandler(s, b.Health),
+		"GET /v1/status":                               getHandler(s, b.Status),
+		"GET /v1/metrics":                              getHandler(s, b.Metrics),
+		"GET /v1/watches":                              getHandler(s, b.Watches),
+		"GET /v1/runs/{run_id}":                        pathHandler(s, "run_id", b.Run),
+		"POST /v1/watches/upsert":                      postHandler(s, b.UpsertWatch),
+		"POST /v1/watches/pause":                       postHandler(s, b.PauseWatch),
+		"POST /v1/watches/resume":                      postHandler(s, b.ResumeWatch),
+		"POST /v1/policy/apply":                        postHandler(s, b.ApplyPolicy),
+		"POST /v1/executors/register":                  postHandler(s, b.RegisterExecutor),
+		"POST /v1/executors/revoke":                    postHandler(s, b.RevokeExecutor),
+		"POST /v1/leases/force-release":                postHandler(s, b.ForceReleaseLease),
+		"POST /v1/changer/force-release":               postHandler(s, b.ForceReleaseChanger),
+		"POST /v1/runs/owner-clear":                    postHandler(s, b.OwnerClearRun),
+		"POST /v1/approvals/decide":                    postHandler(s, b.DecideApproval),
+		"POST /v1/cache/approve-compile":               postHandler(s, b.ApproveCompile),
+		"POST /v1/pauses/issue-token":                  postHandler(s, b.IssuePauseToken),
+		"POST /v1/pauses/resume":                       postHandler(s, b.ResumePause),
+		"GET /v1/exec/sync":                            getHandler(s, b.ExecSync),
+		"POST /v1/policy/ack":                          postHandler(s, b.AckPolicy),
+		"POST /v1/exec/metrics":                        postHandler(s, b.ExecMetrics),
+		"POST /v1/leases/claim-poll":                   postHandler(s, b.ClaimPoll),
+		"POST /v1/leases/claim-resume":                 postHandler(s, b.ClaimResume),
+		"POST /v1/leases/renew":                        postHandler(s, b.RenewLease),
+		"POST /v1/leases/promote-saga":                 postHandler(s, b.PromoteSaga),
+		"POST /v1/leases/release":                      postHandler(s, b.ReleaseLease),
+		"POST /v1/observations":                        postHandler(s, b.ReportObservation),
+		"POST /v1/runs/step-intent":                    postHandler(s, b.StepIntent),
+		"POST /v1/runs/step-attempt":                   postHandler(s, b.StepAttempt),
+		"POST /v1/runs/complete":                       postHandler(s, b.CompleteRun),
+		"POST /v1/runs/reconcile":                      postHandler(s, b.ReconcileRun),
+		"POST /v1/approvals/request":                   postHandler(s, b.RequestApproval),
+		"GET /v1/approvals/{approval_id}":              pathHandler(s, "approval_id", b.PollApproval),
+		"POST /v1/pauses/open":                         postHandler(s, b.OpenPause),
+		"GET /v1/pauses/{pause_id}":                    pathHandler(s, "pause_id", b.PollPause),
+		"POST /v1/budgets/reserve":                     postHandler(s, b.ReserveBudget),
+		"POST /v1/budgets/reconcile":                   postHandler(s, b.ReconcileBudget),
+		"POST /v1/changer/prepare":                     postHandler(s, b.PrepareChanger),
+		"POST /v1/changer/release":                     postHandler(s, b.ReleaseChanger),
+		"POST /v1/permits/consume":                     postHandler(s, b.ConsumePermit),
+		"POST /v1/cache/lookup":                        postHandler(s, b.LookupCache),
+		"POST /v1/cache/propose-compile":               postHandler(s, b.ProposeCompile),
+		"POST /v1/code-relay/request":                  postHandler(s, b.RequestEmailCode),
+		"POST /v1/gates/exec/open":                     postHandler(s, b.OpenGate),
+		"POST /v1/gates/exec/{episode_id}/wait":        pathPostHandler(s, "episode_id", b.WaitGate),
+		"POST /v1/gates/exec/{episode_id}/cancel":      pathPostHandler(s, "episode_id", b.CancelGate),
+		"POST /v1/gates/exec/capabilities":             postHandler(s, b.GateCapabilities),
+		"POST /v1/gates/exec/flow-health":              postHandler(s, b.ReportFlowHealth),
+		"POST /v1/gates/exec/once-intent":              postHandler(s, b.RecordOnceIntent),
+		"POST /v1/gates/pull/pending":                  postHandler(s, b.PullPending),
+		"POST /v1/gates/pull/{episode_id}/claim":       pathPostHandler(s, "episode_id", b.PullClaim),
+		"POST /v1/gates/pull/{episode_id}/heartbeat":   pathPostHandler(s, "episode_id", b.PullHeartbeat),
+		"POST /v1/gates/pull/{episode_id}/complete":    pathPostHandler(s, "episode_id", b.PullAnswer),
+		"POST /v1/gates/pull/{episode_id}/abandon":     pathPostHandler(s, "episode_id", b.PullAbandon),
+		"POST /v1/gates/exec/{episode_id}/report":      pathPostHandler(s, "episode_id", b.GateReport),
+		"POST /v1/gates/pull/{episode_id}/observation": pathPostHandler(s, "episode_id", b.PullObservation),
+		"POST /v1/gates/pull/{episode_id}/actions":     pathPostHandler(s, "episode_id", b.PullActions),
 	}
 }
 
@@ -201,6 +215,38 @@ func postHandler[Req, Resp any](s *server, fn func(context.Context, Call, Req) (
 			return
 		}
 		resp, err := fn(r.Context(), call, req)
+		s.respond(w, r, call, resp, err)
+	})
+}
+
+// pathPostHandler is postHandler with one path parameter (G1
+// gate episode routes).
+func pathPostHandler[Req, Resp any](s *server, param string, fn func(context.Context, Call, string, Req) (Resp, error)) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		call, ok := s.callFromContext(w, r)
+		if !ok {
+			return
+		}
+		value, ok := PathParam(r.Context(), param)
+		if !ok || value == "" {
+			writeAPIError(w, http.StatusNotFound, CodeNotFound, "not found", call.RequestID)
+			return
+		}
+		raw, ok := RawBodyFromContext(r.Context())
+		if !ok {
+			writeAPIError(w, http.StatusInternalServerError, CodeInternal, "internal error", call.RequestID)
+			return
+		}
+		var req Req
+		if err := StrictDecodeJSON(raw, &req); err != nil {
+			if errors.Is(err, ErrUnknownField) {
+				writeAPIError(w, http.StatusBadRequest, CodeUnknownField, "unknown field in request body", call.RequestID)
+			} else {
+				writeAPIError(w, http.StatusBadRequest, CodeInvalidJSON, "request body is not a valid request object", call.RequestID)
+			}
+			return
+		}
+		resp, err := fn(r.Context(), call, value, req)
 		s.respond(w, r, call, resp, err)
 	})
 }

@@ -84,8 +84,9 @@ func (r Route) AllowsClass(class authz.PrincipalClass) bool {
 }
 
 var (
-	ownerOnly    = []authz.PrincipalClass{authz.PrincipalClassOwner}
-	executorOnly = []authz.PrincipalClass{authz.PrincipalClassExecutor}
+	ownerOnly     = []authz.PrincipalClass{authz.PrincipalClassOwner}
+	executorOnly  = []authz.PrincipalClass{authz.PrincipalClassExecutor}
+	responderOnly = []authz.PrincipalClass{authz.PrincipalClassGateResponder}
 )
 
 // routeTable is §2.4 verbatim in plan order (#1..#42) plus
@@ -153,6 +154,28 @@ var routeTable = []Route{
 	// cache, and a retry is a fresh wait (the coordinator
 	// broker's consumed registry refuses code reuse).
 	{Method: "POST", Path: "/v1/code-relay/request", Op: authz.OpCodeRelayRequest, AllowedClasses: executorOnly},
+
+	// #44-#54 (G1 gates/flows): six executor gate ops + five
+	// pull-responder ops. All POST, non-cacheable, no
+	// Idempotency-Key (client tokens dedupe in-tx; mailbox
+	// values must never replay). Pull is responder-only:
+	// executor/owner/agent all 403; agent ceiling stays 4 ops.
+	{Method: "POST", Path: "/v1/gates/exec/open", Op: authz.OpGateOpen, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/exec/{episode_id}/wait", Op: authz.OpGateWait, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/exec/{episode_id}/cancel", Op: authz.OpGateCancel, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/exec/capabilities", Op: authz.OpGateCapabilities, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/exec/flow-health", Op: authz.OpFlowHealthReport, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/exec/once-intent", Op: authz.OpRecordOnceIntent, AllowedClasses: executorOnly},
+	{Method: "POST", Path: "/v1/gates/pull/pending", Op: authz.OpGatePullPending, AllowedClasses: responderOnly},
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/claim", Op: authz.OpGatePullClaim, AllowedClasses: responderOnly},
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/heartbeat", Op: authz.OpGatePullHeartbeat, AllowedClasses: responderOnly},
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/complete", Op: authz.OpGatePullAnswer, AllowedClasses: responderOnly},
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/abandon", Op: authz.OpGatePullAbandon, AllowedClasses: responderOnly},
+	// #55 (G2, reviewer F-B): executor gate-report.
+	{Method: "POST", Path: "/v1/gates/exec/{episode_id}/report", Op: authz.OpGateReport, AllowedClasses: executorOnly},
+	// #56-#57 (G3): challenge observation/actions.
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/observation", Op: authz.OpGatePullObservation, AllowedClasses: responderOnly},
+	{Method: "POST", Path: "/v1/gates/pull/{episode_id}/actions", Op: authz.OpGatePullActions, AllowedClasses: responderOnly},
 }
 
 // RouteTable returns the 43 routes in table order as a deep copy:

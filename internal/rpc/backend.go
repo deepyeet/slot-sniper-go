@@ -142,6 +142,22 @@ type Backend interface {
 	// is available. The returned code is single-use and must
 	// never be logged or idempotency-cached.
 	RequestEmailCode(ctx context.Context, call Call, req CodeRelayRequest) (CodeRelayResponse, error)
+
+	// G1 gate ops (#44-#54).
+	OpenGate(ctx context.Context, call Call, req OpenGateRequest) (GateEpisodeResponse, error)
+	WaitGate(ctx context.Context, call Call, episodeID string, req GateWaitRequest) (GateWaitResponse, error)
+	CancelGate(ctx context.Context, call Call, episodeID string, req GateCancelRequest) (GateEpisodeResponse, error)
+	GateCapabilities(ctx context.Context, call Call, req GateCapabilitiesRequest) (GateCapabilitiesResponse, error)
+	ReportFlowHealth(ctx context.Context, call Call, req FlowHealthRequest) (FlowHealthResponse, error)
+	RecordOnceIntent(ctx context.Context, call Call, req OnceIntentRequest) (OnceIntentResponse, error)
+	PullPending(ctx context.Context, call Call, req PullPendingRequest) (PullPendingResponse, error)
+	PullClaim(ctx context.Context, call Call, episodeID string, req PullClaimRequest) (GateEpisodeResponse, error)
+	PullHeartbeat(ctx context.Context, call Call, episodeID string, req PullHeartbeatRequest) (GateEpisodeResponse, error)
+	PullAnswer(ctx context.Context, call Call, episodeID string, req PullAnswerRequest) (GateEpisodeResponse, error)
+	PullAbandon(ctx context.Context, call Call, episodeID string, req PullAbandonRequest) (GateEpisodeResponse, error)
+	GateReport(ctx context.Context, call Call, episodeID string, req GateReportRequest) (GateEpisodeResponse, error)
+	PullObservation(ctx context.Context, call Call, episodeID string, req PullObservationRequest) (PullObservationResponse, error)
+	PullActions(ctx context.Context, call Call, episodeID string, req PullActionsRequest) (GateEpisodeResponse, error)
 }
 
 // ErrCodeRelayUnavailable is what an injected CodeRelayFunc

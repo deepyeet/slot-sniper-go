@@ -8,12 +8,16 @@ package notify
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/url"
+	"os"
 	"strings"
 	"time"
 
@@ -70,6 +74,47 @@ const (
 type webhookSink struct {
 	url    string
 	client *http.Client
+	secret []byte
+}
+
+// NewSignedWebhookSink is NewWebhookSink plus HMAC-SHA256 body
+// signing (G3 OD-3). Secret comes from a 0600/0640 file, is
+// held RAM-only, and never appears in logs/errors. Empty file
+// path = error: human-push webhook must be signed.
+func NewSignedWebhookSink(rawURL string, allowHosts []string, client *http.Client, secretFile string) (Sink, error) {
+	if secretFile == "" {
+		return nil, fmt.Errorf("notify: webhook HMAC secret file required (OD-3)")
+	}
+	info, err := os.Stat(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("notify: webhook HMAC secret file: %w", err)
+	}
+	if info.Mode().Perm()&0o137 != 0 {
+		return nil, fmt.Errorf("notify: webhook HMAC secret file must be 0600 or 0640")
+	}
+	secret, err := os.ReadFile(secretFile)
+	if err != nil {
+		return nil, fmt.Errorf("notify: webhook HMAC secret file: %w", err)
+	}
+	secret = bytes.TrimSpace(secret)
+	if len(secret) < 16 {
+		return nil, fmt.Errorf("notify: webhook HMAC secret too short")
+	}
+	base, err := NewWebhookSink(rawURL, allowHosts, client)
+	if err != nil {
+		return nil, err
+	}
+	s := base.(webhookSink)
+	s.secret = secret
+	return s, nil
+}
+
+// VerifyWebhookSignature checks X-Slot-Sniper-Signature.
+func VerifyWebhookSignature(secret, body []byte, header string) bool {
+	mac := hmac.New(sha256.New, secret)
+	mac.Write(body)
+	want := "sha256=" + hex.EncodeToString(mac.Sum(nil))
+	return hmac.Equal([]byte(want), []byte(header))
 }
 
 // NewWebhookSink validates the target exactly as config validation
@@ -171,6 +216,11 @@ func (s webhookSink) Deliver(ctx context.Context, msg state.OutboxRecord) error 
 	req.Header.Set("X-Slot-Sniper-Outbox-ID", msg.OutboxID)
 	req.Header.Set("X-Slot-Sniper-Kind", msg.Kind)
 	req.Header.Set("X-Slot-Sniper-Severity", string(msg.Severity))
+	if len(s.secret) > 0 {
+		mac := hmac.New(sha256.New, s.secret)
+		mac.Write(body)
+		req.Header.Set("X-Slot-Sniper-Signature", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	}
 
 	resp, err := s.client.Do(req)
 	if err != nil {

@@ -311,3 +311,55 @@ func (c *Client) ProposeCompileDown(ctx context.Context, runID string, stepSeq i
 	approvalID, _, err := c.st.ProposeCompileDown(ctx, c.nodeID, runID, stepSeq, actionKey, recipe, nil)
 	return approvalID, err
 }
+
+// --- G1 executor gate ops (always connected in-process) ---
+
+func (c *Client) OpenGate(ctx context.Context, req state.OpenGateReq) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	req.RouteOverride = nil // coordinator-internal only
+	return c.st.OpenGateEpisode(ctx, c.nodeID, req)
+}
+
+func (c *Client) WaitGate(ctx context.Context, episodeID string, waitMS int64) (state.GateWaitResult, error) {
+	if err := c.ready(); err != nil {
+		return state.GateWaitResult{}, err
+	}
+	return c.st.WaitGateEpisode(ctx, c.nodeID, episodeID, waitMS)
+}
+
+func (c *Client) CancelGate(ctx context.Context, episodeID, reason string) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	return c.st.CancelGateEpisode(ctx, c.nodeID, episodeID, reason)
+}
+
+func (c *Client) GateCapabilities(ctx context.Context, gateType domain.GateType, provider, watchID string) (state.GateCapabilities, error) {
+	if err := c.ready(); err != nil {
+		return state.GateCapabilities{}, err
+	}
+	return c.st.GateCapabilitiesFor(ctx, gateType, provider, watchID)
+}
+
+func (c *Client) ReportFlowHealth(ctx context.Context, report state.FlowHealthReport) (bool, error) {
+	if err := c.ready(); err != nil {
+		return false, err
+	}
+	return c.st.RecordFlowStateDrift(ctx, report.Provider, report.StateID, report.Reason, report.IsCritical, report.Matched)
+}
+
+func (c *Client) RecordOnceIntent(ctx context.Context, leaseID string, gen int64, runID, stepKey string) (int64, error) {
+	if err := c.ready(); err != nil {
+		return 0, err
+	}
+	return c.st.RecordOnceIntent(ctx, c.nodeID, leaseID, gen, runID, stepKey)
+}
+
+func (c *Client) GateReport(ctx context.Context, episodeID string, in state.GateReportInput) (state.GateEpisodeRecord, error) {
+	if err := c.ready(); err != nil {
+		return state.GateEpisodeRecord{}, err
+	}
+	return c.st.GateReport(ctx, c.nodeID, episodeID, in)
+}

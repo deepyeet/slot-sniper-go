@@ -1229,3 +1229,12 @@ Namespaces: executor ops `/v1/gates/exec/*` (incl. `/wait`), responder ops `/v1/
 | `OpGatePullActions` | `POST /v1/gates/pull/{episode_id}/actions` | pull | 1 (G3′ challenge typed actions; extended in 2/G7a for `gate_agent_interpret`) | `PullActionsReq/Resp` |
 
 Phase-1 total: 43 + 13 = **56 routes / 53 ops** (54/51 at G1; observation/actions land in G3′). Phase-2 total: **56 routes / 53 ops** (G7a/G7b extend the observation/actions DTOs for `gate_agent_interpret`; no new routes/ops). All mutating gate routes `CacheableResponse: false`, `MaxBodyBytes = 1 MiB`, zero query params.
+
+**Deviation (2026-12-27, reviewer design F-B):** one executor gate-report
+route POST /v1/gates/exec/{episode_id}/report (OpGateReport,
+typed kind answer_rejected/readback_clear/readback_still_challenged)
+is added because Appendix B had no executor path to report a
+site-rejected mailbox code or challenge read-back; without it
+§3.1 re-arm and §3.2 read-back-only clearance are unworkable over
+RPC. Phase-1 total becomes **57 routes / 54 ops** (55/52 at G2;
+observation/actions land in G3′). Agent ceiling stays 4 ops.

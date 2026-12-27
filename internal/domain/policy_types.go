@@ -315,6 +315,107 @@ func (w ScheduleWindow) Validate() error {
 	return nil
 }
 
+// SlotConstraints are additive, optional per-watch booking
+// constraints (gates/flows G0, docs/GATES_AND_FLOWS.md §4.4/§5.2):
+// the owner watch config's dates/party/seats/time/money bounds.
+// Zero values mean unconstrained, so a v2 policy.toml without a
+// constraints table loads identically. DatesJST must be sorted
+// unique YYYY-MM-DD; times are HH:MM JST wall clock; MaxTotalMinor
+// is integer minor units of Currency (0 = no money bound stated).
+// BookOnly forbids goods/change extras; AllowGoods permits them —
+// both false is the provider default, BookOnly=true with
+// AllowGoods=true is contradictory and rejected.
+type SlotConstraints struct {
+	DatesJST         []string `toml:"dates_jst,omitempty" json:"dates_jst,omitempty"`
+	PartySize        int      `toml:"party_size,omitempty" json:"party_size,omitempty"`
+	AllowedSeatTypes []string `toml:"allowed_seat_types,omitempty" json:"allowed_seat_types,omitempty"`
+	EarliestTimeJST  string   `toml:"earliest_time_jst,omitempty" json:"earliest_time_jst,omitempty"`
+	LatestTimeJST    string   `toml:"latest_time_jst,omitempty" json:"latest_time_jst,omitempty"`
+	MaxTotalMinor    int64    `toml:"max_total_minor" json:"max_total_minor"`
+	Currency         string   `toml:"currency,omitempty" json:"currency,omitempty"`
+	BookOnly         bool     `toml:"book_only,omitempty" json:"book_only,omitempty"`
+	AllowGoods       bool     `toml:"allow_goods,omitempty" json:"allow_goods,omitempty"`
+}
+
+// Validate reports whether the constraints are coherent. It never
+// echoes a field value (see invalidPolicyf).
+func (c *SlotConstraints) Validate() error {
+	if c == nil {
+		return nil
+	}
+	for i, d := range c.DatesJST {
+		if _, err := time.Parse("2006-01-02", d); err != nil || len(d) != 10 {
+			return invalidPolicyf("watches.constraints.dates_jst entries must be YYYY-MM-DD")
+		}
+		if i > 0 && c.DatesJST[i-1] >= d {
+			return invalidPolicyf("watches.constraints.dates_jst must be sorted unique")
+		}
+	}
+	if c.PartySize < 0 {
+		return invalidPolicyf("watches.constraints.party_size must be non-negative")
+	}
+	if err := validateStringList("watches.constraints.allowed_seat_types", c.AllowedSeatTypes, false); err != nil {
+		return err
+	}
+	earliest, err := parseHHMM(c.EarliestTimeJST)
+	if err != nil {
+		return invalidPolicyf("watches.constraints.earliest_time_jst must be HH:MM")
+	}
+	latest, err := parseHHMM(c.LatestTimeJST)
+	if err != nil {
+		return invalidPolicyf("watches.constraints.latest_time_jst must be HH:MM")
+	}
+	if c.EarliestTimeJST != "" && c.LatestTimeJST != "" && earliest > latest {
+		return invalidPolicyf("watches.constraints.earliest_time_jst must be <= latest_time_jst")
+	}
+	if c.MaxTotalMinor < 0 {
+		return invalidPolicyf("watches.constraints.max_total_minor must be non-negative")
+	}
+	if c.Currency != "" {
+		if len(c.Currency) != 3 {
+			return invalidPolicyf("watches.constraints.currency must be a 3-letter code")
+		}
+		for i := 0; i < len(c.Currency); i++ {
+			if c.Currency[i] < 'A' || c.Currency[i] > 'Z' {
+				return invalidPolicyf("watches.constraints.currency must be a 3-letter code")
+			}
+		}
+	}
+	if c.MaxTotalMinor > 0 && c.Currency == "" {
+		return invalidPolicyf("watches.constraints.currency is required with max_total_minor")
+	}
+	if c.BookOnly && c.AllowGoods {
+		return invalidPolicyf("watches.constraints book_only and allow_goods are contradictory")
+	}
+	return nil
+}
+
+// parseHHMM parses "" (unset, -1) or a strict HH:MM wall time into
+// minutes since midnight.
+func parseHHMM(s string) (int, error) {
+	if s == "" {
+		return -1, nil
+	}
+	if len(s) != 5 || s[2] != ':' {
+		return 0, errors.New("not HH:MM")
+	}
+	h, m := 0, 0
+	for i, c := range []byte{s[0], s[1], s[3], s[4]} {
+		if c < '0' || c > '9' {
+			return 0, errors.New("not HH:MM")
+		}
+		if i < 2 {
+			h = h*10 + int(c-'0')
+		} else {
+			m = m*10 + int(c-'0')
+		}
+	}
+	if h > 23 || m > 59 {
+		return 0, errors.New("not HH:MM")
+	}
+	return h*60 + m, nil
+}
+
 // WatchSpec is one watched target: a provider account's target
 // (event/zone) polled for a slot strictly after FloorAt.
 type WatchSpec struct {
@@ -337,6 +438,12 @@ type WatchSpec struct {
 	SecretRef           SecretRef       `toml:"secret_ref,omitempty" json:"secret_ref,omitempty"`
 	GlobalQuotaCap      int64           `toml:"global_quota_cap" json:"global_quota_cap"`
 	QuotaWindowKind     string          `toml:"quota_window_kind" json:"quota_window_kind"` // "utc_day" | "utc_hour"
+	// EmailSecretRef is a booking-identity reference only (G0): it
+	// names whose reservation this is. It is NOT a mailbox
+	// credential; the coordinator holds none (GATES_AND_FLOWS §3.1),
+	// and a payment-secret ref here is rejected at load.
+	EmailSecretRef SecretRef        `toml:"email_secret_ref,omitempty" json:"email_secret_ref,omitempty"`
+	Constraints    *SlotConstraints `toml:"constraints,omitempty" json:"constraints,omitempty"`
 }
 
 // Validate reports whether the watch is fully identified and its
@@ -407,6 +514,17 @@ func (w WatchSpec) Validate() error {
 	}
 	if !validWindowKind(w.QuotaWindowKind) {
 		return invalidPolicyf("watches.quota_window_kind must be %q or %q", WindowKindUTCDay, WindowKindUTCHour)
+	}
+	if w.EmailSecretRef != "" {
+		if err := w.EmailSecretRef.Validate(); err != nil {
+			return invalidPolicyf("watches.email_secret_ref is not a valid SecretRef")
+		}
+		if IsPaymentSecretRef(w.EmailSecretRef) {
+			return invalidPolicyf("watches.email_secret_ref must not reference a payment secret")
+		}
+	}
+	if err := w.Constraints.Validate(); err != nil {
+		return err
 	}
 	return nil
 }
@@ -553,6 +671,11 @@ func (p *PolicySpec) Validate() error {
 	}
 	watchIDs := make(map[string]bool, len(p.Watches))
 	targets := make(map[[3]string]bool, len(p.Watches))
+	// G0: at most one enabled example_cafe watch per booking
+	// identity (one reservation per email). Identity is the
+	// EmailSecretRef when stated; watches without one are not
+	// grouped (their identity is not declared here).
+	cafeIdentities := make(map[SecretRef]bool)
 	for i := range p.Watches {
 		watch := &p.Watches[i]
 		if err := watch.Validate(); err != nil {
@@ -567,6 +690,12 @@ func (p *PolicySpec) Validate() error {
 			return invalidPolicyf("watches[%d] duplicates another watch's provider/account_id/target_key", i)
 		}
 		targets[target] = true
+		if watch.Enabled && watch.Provider == "example_cafe" && watch.EmailSecretRef != "" {
+			if cafeIdentities[watch.EmailSecretRef] {
+				return invalidPolicyf("watches[%d] duplicates another enabled example_cafe watch's email_secret_ref (one reservation per email)", i)
+			}
+			cafeIdentities[watch.EmailSecretRef] = true
+		}
 		if _, ok := p.Terms[watch.Provider]; !ok {
 			return invalidPolicyf("watches[%d] has no terms entry for its provider", i)
 		}
@@ -683,25 +812,58 @@ type canonicalScheduleWindow struct {
 }
 
 type canonicalWatchSpec struct {
-	WatchID             string                  `json:"watch_id"`
-	Provider            string                  `json:"provider"`
-	AccountID           string                  `json:"account_id"`
-	TargetKey           string                  `json:"target_key"`
-	Enabled             bool                    `json:"enabled"`
-	Mode                string                  `json:"mode"`
-	FloorAt             string                  `json:"floor_at"`
-	AllowChangeRisk     bool                    `json:"allow_change_risk"`
-	AlertOnly           bool                    `json:"alert_only"`
-	RequiresTakeover    bool                    `json:"requires_takeover"`
-	PollIntervalSeconds int                     `json:"poll_interval_seconds"`
-	MinIntervalSeconds  int                     `json:"min_interval_seconds"`
-	PreheatSeconds      int                     `json:"preheat_seconds"`
-	PreheatIntervalSecs int                     `json:"preheat_interval_secs"`
-	Window              canonicalScheduleWindow `json:"window"`
-	AllowedDomains      []string                `json:"allowed_domains"`
-	SecretRef           string                  `json:"secret_ref,omitempty"`
-	GlobalQuotaCap      int64                   `json:"global_quota_cap"`
-	QuotaWindowKind     string                  `json:"quota_window_kind"`
+	WatchID             string                   `json:"watch_id"`
+	Provider            string                   `json:"provider"`
+	AccountID           string                   `json:"account_id"`
+	TargetKey           string                   `json:"target_key"`
+	Enabled             bool                     `json:"enabled"`
+	Mode                string                   `json:"mode"`
+	FloorAt             string                   `json:"floor_at"`
+	AllowChangeRisk     bool                     `json:"allow_change_risk"`
+	AlertOnly           bool                     `json:"alert_only"`
+	RequiresTakeover    bool                     `json:"requires_takeover"`
+	PollIntervalSeconds int                      `json:"poll_interval_seconds"`
+	MinIntervalSeconds  int                      `json:"min_interval_seconds"`
+	PreheatSeconds      int                      `json:"preheat_seconds"`
+	PreheatIntervalSecs int                      `json:"preheat_interval_secs"`
+	Window              canonicalScheduleWindow  `json:"window"`
+	AllowedDomains      []string                 `json:"allowed_domains"`
+	SecretRef           string                   `json:"secret_ref,omitempty"`
+	GlobalQuotaCap      int64                    `json:"global_quota_cap"`
+	QuotaWindowKind     string                   `json:"quota_window_kind"`
+	EmailSecretRef      string                   `json:"email_secret_ref,omitempty"`
+	Constraints         canonicalSlotConstraints `json:"constraints"`
+}
+
+// canonicalSlotConstraints mirrors SlotConstraints; nil and zero
+// constraints both encode as the zero form (empty slices, not null).
+type canonicalSlotConstraints struct {
+	DatesJST         []string `json:"dates_jst"`
+	PartySize        int      `json:"party_size"`
+	AllowedSeatTypes []string `json:"allowed_seat_types"`
+	EarliestTimeJST  string   `json:"earliest_time_jst,omitempty"`
+	LatestTimeJST    string   `json:"latest_time_jst,omitempty"`
+	MaxTotalMinor    int64    `json:"max_total_minor"`
+	Currency         string   `json:"currency,omitempty"`
+	BookOnly         bool     `json:"book_only"`
+	AllowGoods       bool     `json:"allow_goods"`
+}
+
+func canonicalConstraints(c *SlotConstraints) canonicalSlotConstraints {
+	if c == nil {
+		return canonicalSlotConstraints{DatesJST: []string{}, AllowedSeatTypes: []string{}}
+	}
+	return canonicalSlotConstraints{
+		DatesJST:         sortedStringList(c.DatesJST),
+		PartySize:        c.PartySize,
+		AllowedSeatTypes: sortedStringList(c.AllowedSeatTypes),
+		EarliestTimeJST:  c.EarliestTimeJST,
+		LatestTimeJST:    c.LatestTimeJST,
+		MaxTotalMinor:    c.MaxTotalMinor,
+		Currency:         c.Currency,
+		BookOnly:         c.BookOnly,
+		AllowGoods:       c.AllowGoods,
+	}
 }
 
 type canonicalPolicySpec struct {
@@ -856,9 +1018,11 @@ func (p *PolicySpec) CanonicalHash() (string, error) {
 			SecretRef:           secretRef,
 			GlobalQuotaCap:      watch.GlobalQuotaCap,
 			QuotaWindowKind:     watch.QuotaWindowKind,
+			EmailSecretRef:      string(watch.EmailSecretRef),
+			Constraints:         canonicalConstraints(watch.Constraints),
 		})
 	}
-	hash := canonicalHash("slot-sniper/policy-spec/v2", canonical)
+	hash := canonicalHash("slot-sniper/policy-spec/v3", canonical)
 	if hash == "" {
 		return "", errors.New("domain: policy canonical hash failed")
 	}

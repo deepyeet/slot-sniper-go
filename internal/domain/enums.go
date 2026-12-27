@@ -985,13 +985,21 @@ func (v *ObserveVerdict) UnmarshalText(text []byte) error {
 }
 
 // ApprovalKind is what an approval request asks the owner to
-// authorize.
+// authorize. It is the sub-kind of gate_human_approval
+// (docs/GATES_AND_FLOWS.md §2.2.2): ask_book/ask_change/
+// compile_down are the original approvals-table kinds;
+// ask_spend, flow_patch (run-less/watch-less), and first_attempt
+// (watch-bound, may open pre-run) exist only as gate episodes and
+// must never be inserted into the approvals table.
 type ApprovalKind string
 
 const (
-	ApprovalAskBook     ApprovalKind = "ask_book"
-	ApprovalAskChange   ApprovalKind = "ask_change"
-	ApprovalCompileDown ApprovalKind = "compile_down"
+	ApprovalAskBook      ApprovalKind = "ask_book"
+	ApprovalAskChange    ApprovalKind = "ask_change"
+	ApprovalCompileDown  ApprovalKind = "compile_down"
+	ApprovalAskSpend     ApprovalKind = "ask_spend"
+	ApprovalFlowPatch    ApprovalKind = "flow_patch"
+	ApprovalFirstAttempt ApprovalKind = "first_attempt"
 )
 
 // AllApprovalKinds returns every valid ApprovalKind in declaration
@@ -1001,6 +1009,21 @@ func AllApprovalKinds() []ApprovalKind {
 		ApprovalAskBook,
 		ApprovalAskChange,
 		ApprovalCompileDown,
+		ApprovalAskSpend,
+		ApprovalFlowPatch,
+		ApprovalFirstAttempt,
+	}
+}
+
+// IsApprovalsTableKind reports whether the kind may live in the
+// legacy approvals table (its CHECK constraint). Gate-only kinds
+// return false.
+func (k ApprovalKind) IsApprovalsTableKind() bool {
+	switch k {
+	case ApprovalAskBook, ApprovalAskChange, ApprovalCompileDown:
+		return true
+	default:
+		return false
 	}
 }
 

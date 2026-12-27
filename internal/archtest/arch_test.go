@@ -51,15 +51,16 @@ var allowedInternalImports = map[string][]string{
 	"slot-sniper/internal/watchdog":           {"slot-sniper/internal/domain", "slot-sniper/internal/store", "slot-sniper/internal/notify", "slot-sniper/internal/obs"},
 	"slot-sniper/internal/coord":              {"slot-sniper/internal/domain", "slot-sniper/internal/config", "slot-sniper/internal/store", "slot-sniper/internal/policy", "slot-sniper/internal/authz", "slot-sniper/internal/state", "slot-sniper/internal/transport", "slot-sniper/internal/rpc", "slot-sniper/internal/notify", "slot-sniper/internal/watchdog", "slot-sniper/internal/obs"},
 	"slot-sniper/internal/agent":              {"slot-sniper/internal/domain", "slot-sniper/internal/state", "slot-sniper/internal/obs"},
-	"slot-sniper/internal/engine":             {"slot-sniper/internal/domain", "slot-sniper/internal/policy", "slot-sniper/internal/state", "slot-sniper/internal/agent", "slot-sniper/internal/obs"},
+	"slot-sniper/internal/flow":               {"slot-sniper/internal/domain", "slot-sniper/internal/obs"},
+	"slot-sniper/internal/engine":             {"slot-sniper/internal/domain", "slot-sniper/internal/policy", "slot-sniper/internal/state", "slot-sniper/internal/agent", "slot-sniper/internal/obs", "slot-sniper/internal/flow"},
 	"slot-sniper/internal/driver":             {"slot-sniper/internal/domain", "slot-sniper/internal/obs"},
 	"slot-sniper/internal/driver/cdp":         {"slot-sniper/internal/driver", "slot-sniper/internal/domain", "slot-sniper/internal/obs"},
-	"slot-sniper/internal/provider":           {"slot-sniper/internal/domain", "slot-sniper/internal/driver", "slot-sniper/internal/obs"},
+	"slot-sniper/internal/provider":           {"slot-sniper/internal/domain", "slot-sniper/internal/driver", "slot-sniper/internal/obs", "slot-sniper/internal/flow"},
 	"slot-sniper/internal/provider/weversejp": {"slot-sniper/internal/provider", "slot-sniper/internal/domain", "slot-sniper/internal/driver"},
 	"slot-sniper/internal/provider/weverseshop": {
 		"slot-sniper/internal/provider", "slot-sniper/internal/domain", "slot-sniper/internal/driver"},
 	"slot-sniper/internal/provider/examplecafe": {
-		"slot-sniper/internal/provider", "slot-sniper/internal/domain", "slot-sniper/internal/driver"},
+		"slot-sniper/internal/provider", "slot-sniper/internal/domain", "slot-sniper/internal/driver", "slot-sniper/internal/flow"},
 	"slot-sniper/internal/planner":            {"slot-sniper/internal/domain", "slot-sniper/internal/state"},
 	"slot-sniper/internal/execnode":           {"slot-sniper/internal/config", "slot-sniper/internal/planner", "slot-sniper/internal/domain", "slot-sniper/internal/policy", "slot-sniper/internal/rpc", "slot-sniper/internal/state", "slot-sniper/internal/state/rpcclient", "slot-sniper/internal/execjournal", "slot-sniper/internal/engine", "slot-sniper/internal/agent", "slot-sniper/internal/driver", "slot-sniper/internal/driver/cdp", "slot-sniper/internal/provider", "slot-sniper/internal/provider/weversejp", "slot-sniper/internal/provider/weverseshop", "slot-sniper/internal/provider/examplecafe", "slot-sniper/internal/obs"},
 	"slot-sniper/internal/cli":                {"slot-sniper/internal/domain", "slot-sniper/internal/store", "slot-sniper/internal/authz", "slot-sniper/internal/coord", "slot-sniper/internal/execnode", "slot-sniper/internal/rpc", "slot-sniper/internal/config", "slot-sniper/internal/transport", "slot-sniper/internal/transport/loopback", "slot-sniper/internal/transport/tsnet", "slot-sniper/internal/obs"},
@@ -74,6 +75,11 @@ var allowedInternalImports = map[string][]string{
 var safetyEnumTypes = []string{
 	"FailureKind", "GateKind", "RunStatus", "RunKind",
 	"Tier", "PolicyMode", "AgentOutcome", "ObserveVerdict",
+	// Gates/flows G1 (§2.2): all five gate enums are safety enums.
+	"GateType", "GateEpisodeStatus", "GateOutcome",
+	"ResponderClass", "AnswerFloor",
+	// Gates/flows G4a (§4.2): flow enums are safety enums.
+	"StateKind", "StateVerificationLevel",
 }
 
 // permissiveConsts are values a default: branch must never
@@ -368,9 +374,14 @@ func parseEnumConsts(t *testing.T, root string) *enumConsts {
 	t.Helper()
 	path := filepath.Join(root, "internal", "domain", "enums.go")
 	fset := token.NewFileSet()
-	f, err := parser.ParseFile(fset, path, nil, 0)
-	if err != nil {
-		t.Fatalf("archtest: parse %s: %v", path, err)
+	var files []*ast.File
+	for _, rel := range []string{"internal/domain/enums.go", "internal/domain/gates.go", "internal/flow/types.go"} {
+		name := rel
+		f, err := parser.ParseFile(fset, filepath.Join(root, rel), nil, 0)
+		if err != nil {
+			t.Fatalf("archtest: parse %s: %v", name, err)
+		}
+		files = append(files, f)
 	}
 	ec := &enumConsts{
 		constType: map[string]string{},
@@ -382,30 +393,32 @@ func parseEnumConsts(t *testing.T, root string) *enumConsts {
 		safety[name] = true
 		ec.byType[name] = map[string]bool{}
 	}
-	for _, decl := range f.Decls {
-		gd, ok := decl.(*ast.GenDecl)
-		if !ok || gd.Tok != token.CONST {
-			continue
-		}
-		for _, spec := range gd.Specs {
-			vs := spec.(*ast.ValueSpec)
-			if vs.Type != nil {
-				typeIdent, ok := vs.Type.(*ast.Ident)
-				if !ok || !safety[typeIdent.Name] {
-					continue
-				}
-				for _, name := range vs.Names {
-					ec.constType[name.Name] = typeIdent.Name
-					ec.byType[typeIdent.Name][name.Name] = true
-				}
+	for _, f := range files {
+		for _, decl := range f.Decls {
+			gd, ok := decl.(*ast.GenDecl)
+			if !ok || gd.Tok != token.CONST {
 				continue
 			}
-			// Untyped alias: Name = OtherConst.
-			for i, name := range vs.Names {
-				if i < len(vs.Values) {
-					if target, ok := vs.Values[i].(*ast.Ident); ok {
-						if _, known := ec.constType[target.Name]; known {
-							ec.alias[name.Name] = target.Name
+			for _, spec := range gd.Specs {
+				vs := spec.(*ast.ValueSpec)
+				if vs.Type != nil {
+					typeIdent, ok := vs.Type.(*ast.Ident)
+					if !ok || !safety[typeIdent.Name] {
+						continue
+					}
+					for _, name := range vs.Names {
+						ec.constType[name.Name] = typeIdent.Name
+						ec.byType[typeIdent.Name][name.Name] = true
+					}
+					continue
+				}
+				// Untyped alias: Name = OtherConst.
+				for i, name := range vs.Names {
+					if i < len(vs.Values) {
+						if target, ok := vs.Values[i].(*ast.Ident); ok {
+							if _, known := ec.constType[target.Name]; known {
+								ec.alias[name.Name] = target.Name
+							}
 						}
 					}
 				}

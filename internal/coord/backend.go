@@ -671,6 +671,8 @@ func mapStoreError(err error) error {
 		errors.Is(err, authz.ErrAccountForbidden),
 		errors.Is(err, store.ErrExecutorNotAuthorized):
 		return rpc.Forbidden("forbidden")
+	case errors.Is(err, store.ErrGateEpisodeNotFound):
+		return rpc.NotFound("gate episode not found")
 	case errors.Is(err, store.ErrRunNotFound),
 		errors.Is(err, store.ErrWatchNotFound),
 		errors.Is(err, store.ErrApprovalNotFound),
@@ -691,8 +693,13 @@ func mapStoreError(err error) error {
 		errors.Is(err, store.ErrUnsafeCompileRecipe),
 		errors.Is(err, store.ErrObservationInvalid),
 		errors.Is(err, store.ErrUseCompileApproveEndpoint),
-		errors.Is(err, store.ErrNotCompileApproval):
+		errors.Is(err, store.ErrNotCompileApproval),
+		errors.Is(err, store.ErrInvalidGateRequest):
 		return rpc.BadRequest("request is invalid for the target resource")
+	case errors.Is(err, store.ErrGateScopeMismatch):
+		return rpc.Forbidden("gate scope mismatch")
+	case errors.Is(err, store.ErrGateUnavailable):
+		return rpc.Unavailable("gate unavailable")
 	case errors.Is(err, store.ErrClockUnsynced):
 		return &rpc.Error{Status: 503, Code: rpc.CodeClockUnsynced, Message: "coordinator clock is not synchronized"}
 	case errors.Is(err, store.ErrNoActivePolicy):
@@ -764,4 +771,8 @@ var conflictSentinels = []error{
 	store.ErrWatchAlreadyBooked,
 	store.ErrWatchIdentityLockedByActiveRun,
 	store.ErrWatchNotWatching,
+	store.ErrGateEpisodeClosed,
+	store.ErrGateAlreadyClaimed,
+	store.ErrGateAnswerRejected,
+	store.ErrCodeMessageAlreadyUsed,
 }

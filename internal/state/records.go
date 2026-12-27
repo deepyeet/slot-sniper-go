@@ -332,4 +332,8 @@ type ExecSyncSnapshot struct {
 	ResumableRuns         []RunRecord
 	UnresolvedOrphans     []RunRecord // watches needing VERIFY-only run! (R3-1)
 	CacheEntries          []CacheEntry
+	// DemotedFlowStates are "provider/state_id" anchors demoted
+	// for selector rot (G1 flow_state_health); executors must not
+	// trust them for once steps.
+	DemotedFlowStates []string
 }

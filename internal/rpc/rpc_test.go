@@ -227,6 +227,71 @@ func (f *fakeBackend) RequestEmailCode(ctx context.Context, call rpc.Call, req r
 	return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusNeedsCode}, nil
 }
 
+func fakeEpisode() rpc.GateEpisodeDTO {
+	return rpc.GateEpisodeDTO{
+		EpisodeID: "gate-0123456789abcdef0123456789abcdef",
+		GateType:  domain.GateTypeMailboxCheck, Provider: "example_cafe",
+		AccountID: "acct-1", RouteID: "default", ResponderClass: domain.ResponderMailboxPoller,
+		Status: domain.GateStatusOpen, OpenedAt: testNow, Deadline: testNow,
+	}
+}
+func (f *fakeBackend) OpenGate(ctx context.Context, call rpc.Call, req rpc.OpenGateRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-open", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) WaitGate(ctx context.Context, call rpc.Call, episodeID string, req rpc.GateWaitRequest) (rpc.GateWaitResponse, error) {
+	f.record("gate-wait", call)
+	return rpc.GateWaitResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) CancelGate(ctx context.Context, call rpc.Call, episodeID string, req rpc.GateCancelRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-cancel", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) GateCapabilities(ctx context.Context, call rpc.Call, req rpc.GateCapabilitiesRequest) (rpc.GateCapabilitiesResponse, error) {
+	f.record("gate-capabilities", call)
+	return rpc.GateCapabilitiesResponse{GateType: domain.GateTypeMailboxCheck, RouteID: "default", Stages: []rpc.GateStageCapabilityDTO{}, Exhaust: "fail_closed_needs_code"}, nil
+}
+func (f *fakeBackend) ReportFlowHealth(ctx context.Context, call rpc.Call, req rpc.FlowHealthRequest) (rpc.FlowHealthResponse, error) {
+	f.record("flow-health", call)
+	return rpc.FlowHealthResponse{}, nil
+}
+func (f *fakeBackend) RecordOnceIntent(ctx context.Context, call rpc.Call, req rpc.OnceIntentRequest) (rpc.OnceIntentResponse, error) {
+	f.record("once-intent", call)
+	return rpc.OnceIntentResponse{}, nil
+}
+func (f *fakeBackend) PullPending(ctx context.Context, call rpc.Call, req rpc.PullPendingRequest) (rpc.PullPendingResponse, error) {
+	f.record("gate-pull-pending", call)
+	return rpc.PullPendingResponse{Episodes: []rpc.GateEpisodeDTO{}}, nil
+}
+func (f *fakeBackend) PullClaim(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullClaimRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-pull-claim", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) PullHeartbeat(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullHeartbeatRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-pull-heartbeat", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) PullAnswer(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullAnswerRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-pull-answer", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) PullAbandon(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullAbandonRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-pull-abandon", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) GateReport(ctx context.Context, call rpc.Call, episodeID string, req rpc.GateReportRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-report", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) PullObservation(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullObservationRequest) (rpc.PullObservationResponse, error) {
+	f.record("gate-pull-observation", call)
+	return rpc.PullObservationResponse{Episode: fakeEpisode()}, nil
+}
+func (f *fakeBackend) PullActions(ctx context.Context, call rpc.Call, episodeID string, req rpc.PullActionsRequest) (rpc.GateEpisodeResponse, error) {
+	f.record("gate-pull-actions", call)
+	return rpc.GateEpisodeResponse{Episode: fakeEpisode()}, nil
+}
+
 var _ rpc.Backend = (*fakeBackend)(nil)
 
 func rpcTestAuthorizer(t *testing.T) *authz.Authorizer {
@@ -234,6 +299,7 @@ func rpcTestAuthorizer(t *testing.T) *authz.Authorizer {
 	authorizer, err := authz.NewAuthorizer([]config.PrincipalBinding{
 		{ID: "owner-1", Class: config.ClassOwner, UserLogin: "owner@example.invalid", AllowedNodeIDs: []string{"owner-node"}, Accounts: []string{"*"}},
 		{ID: "agent-1", Class: config.ClassAgentCtl, RequiredTag: transport.TagAgentCtl, NodeID: "agent-node", Accounts: []string{"acct-1"}},
+		{ID: "responder-1", Class: config.ClassGateResponder, RequiredTag: transport.TagGateResponder, NodeID: "responder-node", Accounts: []string{"acct-1"}, ResponderClass: "mailbox_poller", GateTypes: []string{"gate_mailbox_check"}, BearerSHA256: "f9a1d1c034185a2a67106740f3da8d823333a2c92018e4916f16bddcaddb51ec"},
 	}, func(nodeID string) (authz.Principal, bool, error) {
 		if nodeID != "exec-node" {
 			return authz.Principal{}, false, nil
@@ -261,6 +327,9 @@ func execIdentity() transport.PeerIdentity {
 func agentIdentity() transport.PeerIdentity {
 	return transport.PeerIdentity{NodeID: "agent-node", Tags: []string{transport.TagAgentCtl}}
 }
+func responderIdentity() transport.PeerIdentity {
+	return transport.PeerIdentity{NodeID: "responder-node", Tags: []string{transport.TagGateResponder}}
+}
 
 // serveFake starts the RPC server on faketsnet and returns clients
 // per class plus the fake backend.
@@ -286,9 +355,10 @@ func serveFake(t *testing.T) (*fakeBackend, map[string]*rpc.Client, map[string]*
 	t.Cleanup(func() { _ = httpServer.Close() })
 
 	raw := map[string]*faketsnet.Client{
-		"owner": network.NewClient(ownerIdentity()),
-		"exec":  network.NewClient(execIdentity()),
-		"agent": network.NewClient(agentIdentity()),
+		"owner":     network.NewClient(ownerIdentity()),
+		"exec":      network.NewClient(execIdentity()),
+		"agent":     network.NewClient(agentIdentity()),
+		"responder": network.NewClient(responderIdentity()),
 	}
 	clients := map[string]*rpc.Client{}
 	for name, rawClient := range raw {
@@ -303,11 +373,11 @@ func serveFake(t *testing.T) (*fakeBackend, map[string]*rpc.Client, map[string]*
 
 // Every route in the table dispatches to a handler (no stub/501),
 // with the class §2.4 allows.
-func TestAll43RoutesDispatchOverFaketsnet(t *testing.T) {
+func TestAll54RoutesDispatchOverFaketsnet(t *testing.T) {
 	backend, _, raw := serveFake(t)
 	routes := rpc.RouteTable()
-	if len(routes) != 43 {
-		t.Fatalf("RouteTable len = %d, want 43", len(routes))
+	if len(routes) != 57 {
+		t.Fatalf("RouteTable len = %d, want 57", len(routes))
 	}
 	for _, route := range routes {
 		class := route.AllowedClasses[0]
@@ -317,6 +387,8 @@ func TestAll43RoutesDispatchOverFaketsnet(t *testing.T) {
 			rawClient = raw["owner"]
 		case authz.PrincipalClassExecutor:
 			rawClient = raw["exec"]
+		case authz.PrincipalClassGateResponder:
+			rawClient = raw["responder"]
 		default:
 			rawClient = raw["agent"]
 		}
@@ -324,6 +396,7 @@ func TestAll43RoutesDispatchOverFaketsnet(t *testing.T) {
 		path = strings.ReplaceAll(path, "{run_id}", "run-1")
 		path = strings.ReplaceAll(path, "{approval_id}", "approval-1")
 		path = strings.ReplaceAll(path, "{pause_id}", "pause-1")
+		path = strings.ReplaceAll(path, "{episode_id}", "gate-0123456789abcdef0123456789abcdef")
 		var body io.Reader
 		if route.Method == http.MethodPost {
 			body = strings.NewReader(`{}`)
@@ -337,6 +410,9 @@ func TestAll43RoutesDispatchOverFaketsnet(t *testing.T) {
 		}
 		if route.RequireIdempotencyKey {
 			req.Header.Set("Idempotency-Key", "key-"+string(route.Op))
+		}
+		if class == authz.PrincipalClassGateResponder {
+			req.Header.Set("Authorization", "Bearer test-gate-bearer")
 		}
 		resp, err := rawClient.HTTPClient().Do(req)
 		if err != nil {
@@ -353,8 +429,8 @@ func TestAll43RoutesDispatchOverFaketsnet(t *testing.T) {
 	}
 	backend.mu.Lock()
 	defer backend.mu.Unlock()
-	if len(backend.calls) != 43 {
-		t.Fatalf("backend calls = %d (%v), want 43", len(backend.calls), backend.calls)
+	if len(backend.calls) != 57 {
+		t.Fatalf("backend calls = %d (%v), want 57", len(backend.calls), backend.calls)
 	}
 }
 

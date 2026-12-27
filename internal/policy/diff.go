@@ -392,6 +392,85 @@ func (d *DiffResult) classifyMatchedWatch(ow, nw *domain.WatchSpec) {
 	d.classifySet(ow.AllowedDomains, nw.AllowedDomains)
 	d.classifyGlobalQuotaCap(ow.GlobalQuotaCap, nw.GlobalQuotaCap)
 	d.classifyAnyChangeTightening(ow.QuotaWindowKind != nw.QuotaWindowKind)
+	d.classifyAnyChangeLoosening(ow.EmailSecretRef != nw.EmailSecretRef)
+	d.classifyConstraints(ow.Constraints, nw.Constraints)
+}
+
+// classifyConstraints classifies SlotConstraints changes (G0):
+// narrowing dates/seats/times/max-total, setting BookOnly, or
+// clearing AllowGoods tightens; widening loosens. Empty date/seat
+// lists are universal (unconstrained), like the accounts wildcard:
+// universal -> named is purely narrowing, named -> universal
+// purely widening. PartySize is an exact value: imposing it
+// tightens, clearing it loosens, changing it is directionless.
+// A currency change makes amounts incomparable: loosening bucket,
+// amount direction not classified. Nil constraints = zero.
+func (d *DiffResult) classifyConstraints(oc, nc *domain.SlotConstraints) {
+	var o, n domain.SlotConstraints
+	if oc != nil {
+		o = *oc
+	}
+	if nc != nil {
+		n = *nc
+	}
+	d.classifyUniversalSet(o.DatesJST, n.DatesJST)
+	d.classifyUniversalSet(o.AllowedSeatTypes, n.AllowedSeatTypes)
+	switch {
+	case o.PartySize == n.PartySize:
+	case o.PartySize == 0:
+		d.IsTightening = true
+	case n.PartySize == 0:
+		d.IsLoosening = true
+	default:
+		d.IsLoosening = true // exact-value change, directionless
+	}
+	// Valid HH:MM compares lexicographically; unset earliest is
+	// start-of-day, unset latest is end-of-day ("24:00" sentinel).
+	earliest := func(s string) string {
+		if s == "" {
+			return "00:00"
+		}
+		return s
+	}
+	latest := func(s string) string {
+		if s == "" {
+			return "24:00"
+		}
+		return s
+	}
+	switch {
+	case earliest(n.EarliestTimeJST) > earliest(o.EarliestTimeJST):
+		d.IsTightening = true
+	case earliest(n.EarliestTimeJST) < earliest(o.EarliestTimeJST):
+		d.IsLoosening = true
+	}
+	switch {
+	case latest(n.LatestTimeJST) < latest(o.LatestTimeJST):
+		d.IsTightening = true
+	case latest(n.LatestTimeJST) > latest(o.LatestTimeJST):
+		d.IsLoosening = true
+	}
+	if o.Currency != n.Currency {
+		d.IsLoosening = true
+	} else {
+		// Same money bound semantics as GlobalQuotaCap: 0 = none.
+		d.classifyGlobalQuotaCap(o.MaxTotalMinor, n.MaxTotalMinor)
+	}
+	d.classifyBoolTightening(o.BookOnly, n.BookOnly, true)
+	d.classifyBoolTightening(o.AllowGoods, n.AllowGoods, false)
+}
+
+// classifyUniversalSet is classifySet where empty means universal.
+func (d *DiffResult) classifyUniversalSet(oldList, newList []string) {
+	switch {
+	case len(oldList) == 0 && len(newList) == 0:
+	case len(oldList) == 0:
+		d.IsTightening = true
+	case len(newList) == 0:
+		d.IsLoosening = true
+	default:
+		d.classifySet(oldList, newList)
+	}
 }
 
 // classifyGlobalQuotaCap: zero is unlimited. Lowering a positive

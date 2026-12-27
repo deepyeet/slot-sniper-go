@@ -492,8 +492,11 @@ func TestPausesOpenPollExpireCap(t *testing.T) {
 	if n := queryInt(t, s, `SELECT total_paused_ms FROM runs WHERE run_id = 'run-1'`); n != 600000 {
 		t.Errorf("total_paused_ms = %d, want 600000 (capped wait accumulated)", n)
 	}
-	if got := runStatus(t, s, "run-1"); got != "needs_human" {
-		t.Errorf("run after pause expiry = %s, want needs_human (never auto-terminal)", got)
+	// G0: zero unresolved once steps, so expiry terminalizes the
+	// needs_human run as expired (unblocking the account); the
+	// unresolved-once hold case is covered in g0_needs_human_test.go.
+	if got := runStatus(t, s, "run-1"); got != "expired" {
+		t.Errorf("run after pause expiry = %s, want expired (G0 zero-unresolved-once exit)", got)
 	}
 	// Second sweep is a no-op (single ObserveHumanWait / accumulation).
 	expired, err = s.ExpireOverduePauses(ctx)

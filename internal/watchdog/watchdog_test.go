@@ -169,8 +169,11 @@ func TestTickExpiresPauseAtCapTotal(t *testing.T) {
 		t.Errorf("TotalPausedMS = %d; want exactly cap %d (overshoot must not accumulate)",
 			got.TotalPausedMS, pauseCap.Milliseconds())
 	}
-	if got.Status != domain.StatusNeedsHuman {
-		t.Errorf("run status = %s; want needs_human (expiry never auto-resumes/terminalizes)", got.Status)
+	// G0: no unresolved once step on this run, so pause expiry
+	// terminalizes it as expired (unblocking the account) instead
+	// of wedging needs_human forever. Expiry still never resumes.
+	if got.Status != domain.StatusExpired {
+		t.Errorf("run status = %s; want expired (G0 zero-unresolved-once exit)", got.Status)
 	}
 
 	// Second tick: no double accumulation, retention not due again

@@ -24,6 +24,9 @@ func TestClientMethodSet(t *testing.T) {
 		"RecordStepIntent", "ReleaseChangerOwn", "ReleasePollLease",
 		"RenewLease", "ReportObservation", "RequestApproval",
 		"ReserveBudget", "Sync",
+		// G1 executor gate ops.
+		"CancelGate", "GateCapabilities", "OpenGate",
+		"GateReport", "RecordOnceIntent", "ReportFlowHealth", "WaitGate",
 	}
 	typ := reflect.TypeOf((*Client)(nil)).Elem()
 	var got []string

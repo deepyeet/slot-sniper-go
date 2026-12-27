@@ -2351,3 +2351,26 @@ func TestResumeAfterPauseChangeAskPolicyApprovalGate(t *testing.T) {
 		}
 	})
 }
+
+// G1 gate stubs: engine tests do not exercise gates yet (G3').
+func (f *fakeState) OpenGate(context.Context, state.OpenGateReq) (state.GateEpisodeRecord, error) {
+	return state.GateEpisodeRecord{}, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) WaitGate(context.Context, string, int64) (state.GateWaitResult, error) {
+	return state.GateWaitResult{}, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) CancelGate(context.Context, string, string) (state.GateEpisodeRecord, error) {
+	return state.GateEpisodeRecord{}, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) GateCapabilities(context.Context, domain.GateType, string, string) (state.GateCapabilities, error) {
+	return state.GateCapabilities{}, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) ReportFlowHealth(context.Context, state.FlowHealthReport) (bool, error) {
+	return false, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) RecordOnceIntent(context.Context, string, int64, string, string) (int64, error) {
+	return 0, errors.New("fakeState: gates not implemented")
+}
+func (f *fakeState) GateReport(context.Context, string, state.GateReportInput) (state.GateEpisodeRecord, error) {
+	return state.GateEpisodeRecord{}, errors.New("fakeState: gates not implemented")
+}

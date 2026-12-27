@@ -20,10 +20,11 @@ type route struct {
 
 var owner = []PrincipalClass{PrincipalClassOwner}
 var executor = []PrincipalClass{PrincipalClassExecutor}
+var responder = []PrincipalClass{PrincipalClassGateResponder}
 
-// routes43 is §2.4 verbatim (#1..#42) plus route #43 code
+// routes54 is §2.4 verbatim (#1..#42) plus route #43 code
 // relay (2026-12-22): 43 routes, 40 distinct ops.
-var routes43 = []route{
+var routes54 = []route{
 	{"GET", "/v1/health", OpHealth, []PrincipalClass{PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent}},
 	{"GET", "/v1/status", OpStatusRead, []PrincipalClass{PrincipalClassOwner, PrincipalClassAgent}},
 	{"GET", "/v1/metrics", OpMetricsRead, owner},
@@ -67,6 +68,20 @@ var routes43 = []route{
 	{"POST", "/v1/cache/lookup", OpCacheLookup, executor},
 	{"POST", "/v1/cache/propose-compile", OpCompilePropose, executor},
 	{"POST", "/v1/code-relay/request", OpCodeRelayRequest, executor},
+	{"POST", "/v1/gates/exec/open", OpGateOpen, executor},
+	{"POST", "/v1/gates/exec/{episode_id}/wait", OpGateWait, executor},
+	{"POST", "/v1/gates/exec/{episode_id}/cancel", OpGateCancel, executor},
+	{"POST", "/v1/gates/exec/capabilities", OpGateCapabilities, executor},
+	{"POST", "/v1/gates/exec/flow-health", OpFlowHealthReport, executor},
+	{"POST", "/v1/gates/exec/once-intent", OpRecordOnceIntent, executor},
+	{"POST", "/v1/gates/pull/pending", OpGatePullPending, responder},
+	{"POST", "/v1/gates/pull/{episode_id}/claim", OpGatePullClaim, responder},
+	{"POST", "/v1/gates/pull/{episode_id}/heartbeat", OpGatePullHeartbeat, responder},
+	{"POST", "/v1/gates/pull/{episode_id}/complete", OpGatePullAnswer, responder},
+	{"POST", "/v1/gates/pull/{episode_id}/abandon", OpGatePullAbandon, responder},
+	{"POST", "/v1/gates/exec/{episode_id}/report", OpGateReport, executor},
+	{"POST", "/v1/gates/pull/{episode_id}/observation", OpGatePullObservation, responder},
+	{"POST", "/v1/gates/pull/{episode_id}/actions", OpGatePullActions, responder},
 }
 
 func testAuthorizer(t *testing.T) *Authorizer {
@@ -102,13 +117,13 @@ func testAuthorizer(t *testing.T) *Authorizer {
 }
 
 func TestRouteTableMatrix(t *testing.T) {
-	if len(routes43) != 43 {
-		t.Fatalf("route table has %d routes, want 43", len(routes43))
+	if len(routes54) != 57 {
+		t.Fatalf("route table has %d routes, want 57", len(routes54))
 	}
 	seenRoutes := make(map[string]bool)
 	opRouteCount := make(map[Op]int)
 	agentRoutes := 0
-	for i, r := range routes43 {
+	for i, r := range routes54 {
 		key := r.method + " " + r.path
 		if seenRoutes[key] {
 			t.Errorf("route %d %s duplicated", i+1, key)
@@ -131,8 +146,8 @@ func TestRouteTableMatrix(t *testing.T) {
 	if agentRoutes != 4 {
 		t.Errorf("agent_ctl allowed on %d routes, want exactly 4", agentRoutes)
 	}
-	if len(opRouteCount) != 40 {
-		t.Errorf("route table has %d distinct ops, want 40", len(opRouteCount))
+	if len(opRouteCount) != 54 {
+		t.Errorf("route table has %d distinct ops, want 54", len(opRouteCount))
 	}
 	if opRouteCount[OpWatchWrite] != 3 {
 		t.Errorf("OpWatchWrite covers %d routes, want 3", opRouteCount[OpWatchWrite])
@@ -143,8 +158,8 @@ func TestRouteTableMatrix(t *testing.T) {
 	// The distinct op set must equal AllOps exactly: no op in the
 	// table missing from the package, none in the package unrouted.
 	all := AllOps()
-	if len(all) != 40 {
-		t.Fatalf("AllOps has %d ops, want 40", len(all))
+	if len(all) != 54 {
+		t.Fatalf("AllOps has %d ops, want 54", len(all))
 	}
 	for _, op := range all {
 		if !op.Valid() {
@@ -163,8 +178,8 @@ func TestRouteTableMatrix(t *testing.T) {
 	// transcribed allowed-classes column, and AllowedClasses must
 	// agree as a set.
 	a := testAuthorizer(t)
-	classes := []PrincipalClass{PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent}
-	for i, r := range routes43 {
+	classes := []PrincipalClass{PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent, PrincipalClassGateResponder}
+	for i, r := range routes54 {
 		allowed := make(map[PrincipalClass]bool, len(r.allowed))
 		for _, class := range r.allowed {
 			allowed[class] = true

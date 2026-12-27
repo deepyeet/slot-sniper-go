@@ -100,6 +100,7 @@ func doctorAudit(ctx context.Context, d *doctorReport, coordConfigPath, policyPa
 	}
 
 	doctorPrincipals(d, cfg)
+	doctorGates(d, cfg)
 	doctorPathsAndUID(d, cfg)
 	doctorTSNetDir(d, cfg)
 	doctorTerms(d, policy, now)

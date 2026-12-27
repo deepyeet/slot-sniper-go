@@ -105,6 +105,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return runCtl(ctx, args[1:], stdin, stdout, stderr)
 	case "doctor":
 		return runDoctor(ctx, args[1:], stdout, stderr)
+	case "capture":
+		return runCapture(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "slot-sniper: unknown subcommand %q\n\n%s", args[0], usageText)
 		return 2

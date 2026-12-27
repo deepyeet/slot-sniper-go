@@ -130,6 +130,12 @@ func (s *Store) RunRetention(ctx context.Context, batchLimit int) (RetentionRepo
 			return err
 		}
 
+		// 3b. Gate rows (G1) before runs: consumed messages and
+		// actions before episodes, FK-safe.
+		if _, err := s.gateRetentionTx(ctx, tx, nowMS, batchLimit); err != nil {
+			return err
+		}
+
 		// 4. Eligible runs and their children, FK order:
 		// step_attempts -> run_steps -> assistance_tokens ->
 		// pauses -> unpinned approvals -> budget_ledger -> runs.

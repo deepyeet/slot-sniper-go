@@ -309,6 +309,7 @@ type ExecSyncResponse struct {
 	ResumableRuns         []RunDTO           `json:"resumable_runs"`
 	UnresolvedOrphans     []RunDTO           `json:"unresolved_orphans"`
 	CacheEntries          []CacheEntryDTO    `json:"cache_entries"`
+	DemotedFlowStates     []string           `json:"demoted_flow_states"`
 }
 
 func ExecSyncToDTO(s state.ExecSyncSnapshot) ExecSyncResponse {
@@ -321,6 +322,7 @@ func ExecSyncToDTO(s state.ExecSyncSnapshot) ExecSyncResponse {
 		SelfEnableTakeover: s.SelfEnableTakeover,
 		SelfAccounts:       nonNilStrings(s.SelfAccounts), SelfProviders: nonNilStrings(s.SelfProviders),
 		Watches: []WatchDTO{}, ResumableRuns: []RunDTO{}, UnresolvedOrphans: []RunDTO{}, CacheEntries: []CacheEntryDTO{},
+		DemotedFlowStates: nonNilStrings(s.DemotedFlowStates),
 	}
 	for _, w := range s.Watches {
 		out.Watches = append(out.Watches, WatchToDTO(w))
@@ -345,6 +347,7 @@ func (d ExecSyncResponse) Snapshot() state.ExecSyncSnapshot {
 		PendingPolicyVersion: d.PendingPolicyVersion, PendingPolicy: d.PendingPolicy,
 		PendingPolicyHash: d.PendingPolicyHash, SelfPartitionQuotaCap: d.SelfPartitionQuotaCap,
 		SelfEnableTakeover: d.SelfEnableTakeover, SelfAccounts: d.SelfAccounts, SelfProviders: d.SelfProviders,
+		DemotedFlowStates: d.DemotedFlowStates,
 	}
 	for _, w := range d.Watches {
 		out.Watches = append(out.Watches, w.Record())

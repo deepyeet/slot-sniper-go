@@ -42,7 +42,16 @@ type Client struct {
 	baseURL string
 	http    *http.Client
 	mono    domain.MonotonicClock
+	// bearer is the G1 pull-responder token (responder clients
+	// only; empty for executor/owner/agent clients, whose routes
+	// refuse an Authorization header). Never logged.
+	bearer string
 }
+
+// SetGateBearer sets the pull-responder bearer token. Only a
+// gate_responder client may set it; middleware refuses the
+// header for every other class.
+func (c *Client) SetGateBearer(token string) { c.bearer = token }
 
 // NewClient validates baseURL (http/https, host required, no
 // query/fragment) and defaults httpClient to http.DefaultClient
@@ -137,6 +146,9 @@ func (c *Client) do(ctx context.Context, method, path string, req any, idemKey s
 	}
 	if idemKey != "" {
 		httpReq.Header.Set("Idempotency-Key", idemKey)
+	}
+	if c.bearer != "" {
+		httpReq.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
 	httpResp, err := c.http.Do(httpReq)
 	if err != nil {
@@ -510,4 +522,62 @@ func (c *Client) ProposeCompile(ctx context.Context, runID string, stepSeq int, 
 // The code in a successful response must never be logged.
 func (c *Client) RequestEmailCode(ctx context.Context, req CodeRelayRequest) (CodeRelayResponse, error) {
 	return post[CodeRelayRequest, CodeRelayResponse](c, ctx, "/v1/code-relay/request", req, "")
+}
+
+// --- G1 gate ops (#44-#54); no Idempotency-Key, never cached ---
+
+func (c *Client) OpenGate(ctx context.Context, req OpenGateRequest) (GateEpisodeResponse, error) {
+	return post[OpenGateRequest, GateEpisodeResponse](c, ctx, "/v1/gates/exec/open", req, "")
+}
+
+func (c *Client) WaitGate(ctx context.Context, episodeID string, waitMS int64) (GateWaitResponse, error) {
+	return post[GateWaitRequest, GateWaitResponse](c, ctx, "/v1/gates/exec/"+url.PathEscape(episodeID)+"/wait", GateWaitRequest{WaitMS: waitMS}, "")
+}
+
+func (c *Client) CancelGate(ctx context.Context, episodeID, reason string) (GateEpisodeResponse, error) {
+	return post[GateCancelRequest, GateEpisodeResponse](c, ctx, "/v1/gates/exec/"+url.PathEscape(episodeID)+"/cancel", GateCancelRequest{Reason: reason}, "")
+}
+
+func (c *Client) GateCapabilities(ctx context.Context, req GateCapabilitiesRequest) (GateCapabilitiesResponse, error) {
+	return post[GateCapabilitiesRequest, GateCapabilitiesResponse](c, ctx, "/v1/gates/exec/capabilities", req, "")
+}
+
+func (c *Client) ReportFlowHealth(ctx context.Context, req FlowHealthRequest) (FlowHealthResponse, error) {
+	return post[FlowHealthRequest, FlowHealthResponse](c, ctx, "/v1/gates/exec/flow-health", req, "")
+}
+
+func (c *Client) RecordOnceIntent(ctx context.Context, req OnceIntentRequest) (OnceIntentResponse, error) {
+	return post[OnceIntentRequest, OnceIntentResponse](c, ctx, "/v1/gates/exec/once-intent", req, "")
+}
+
+func (c *Client) PullPending(ctx context.Context, req PullPendingRequest) (PullPendingResponse, error) {
+	return post[PullPendingRequest, PullPendingResponse](c, ctx, "/v1/gates/pull/pending", req, "")
+}
+
+func (c *Client) PullClaim(ctx context.Context, episodeID string, req PullClaimRequest) (GateEpisodeResponse, error) {
+	return post[PullClaimRequest, GateEpisodeResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/claim", req, "")
+}
+
+func (c *Client) PullHeartbeat(ctx context.Context, episodeID string, req PullHeartbeatRequest) (GateEpisodeResponse, error) {
+	return post[PullHeartbeatRequest, GateEpisodeResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/heartbeat", req, "")
+}
+
+func (c *Client) PullAnswer(ctx context.Context, episodeID string, req PullAnswerRequest) (GateEpisodeResponse, error) {
+	return post[PullAnswerRequest, GateEpisodeResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/complete", req, "")
+}
+
+func (c *Client) PullAbandon(ctx context.Context, episodeID string, req PullAbandonRequest) (GateEpisodeResponse, error) {
+	return post[PullAbandonRequest, GateEpisodeResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/abandon", req, "")
+}
+
+func (c *Client) GateReport(ctx context.Context, episodeID string, req GateReportRequest) (GateEpisodeResponse, error) {
+	return post[GateReportRequest, GateEpisodeResponse](c, ctx, "/v1/gates/exec/"+url.PathEscape(episodeID)+"/report", req, "")
+}
+
+func (c *Client) PullObservation(ctx context.Context, episodeID string, req PullObservationRequest) (PullObservationResponse, error) {
+	return post[PullObservationRequest, PullObservationResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/observation", req, "")
+}
+
+func (c *Client) PullActions(ctx context.Context, episodeID string, req PullActionsRequest) (GateEpisodeResponse, error) {
+	return post[PullActionsRequest, GateEpisodeResponse](c, ctx, "/v1/gates/pull/"+url.PathEscape(episodeID)+"/actions", req, "")
 }

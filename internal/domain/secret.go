@@ -69,6 +69,29 @@ func (r SecretRef) Validate() error {
 	return nil
 }
 
+// IsPaymentSecretRef reports whether r's name marks it as a payment
+// secret: any [._-]-separated segment of the name is one of
+// payment, pay, card, pan, cvv (gates/flows G0). It exists so a
+// non-payment field (WatchSpec.EmailSecretRef, an identity
+// reference) can refuse a payment-secret reference at policy load:
+// scope non-widening by construction, not by convention. An invalid
+// ref is not a payment ref (Validate rejects it separately); the
+// check never echoes the input.
+func IsPaymentSecretRef(r SecretRef) bool {
+	if r.Validate() != nil {
+		return false
+	}
+	for _, seg := range strings.FieldsFunc(r.Name(), func(c rune) bool {
+		return c == '.' || c == '_' || c == '-'
+	}) {
+		switch seg {
+		case "payment", "pay", "card", "pan", "cvv":
+			return true
+		}
+	}
+	return false
+}
+
 // Name returns the reference name without the "ref:" prefix, for
 // lookup in the credential store. It returns "" if r is not a valid
 // SecretRef.

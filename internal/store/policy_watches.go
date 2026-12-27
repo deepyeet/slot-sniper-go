@@ -866,6 +866,10 @@ func (s *Store) RevokeExecutor(ctx context.Context, ownerID, nodeID string, idem
 			if err := s.releaseExecutorLeasesTx(ctx, tx, nodeID, nowMS); err != nil {
 				return 0, applyPolicyResponse{}, err
 			}
+			// G1: gate episodes die with the revoked executor.
+			if err := s.CancelExecutorGatesTx(ctx, tx, nodeID, "executor_revoked", nowMS); err != nil {
+				return 0, applyPolicyResponse{}, err
+			}
 			if _, err := tx.ExecContext(ctx,
 				`DELETE FROM node_policy_acks WHERE node_id = ?`, nodeID); err != nil {
 				return 0, applyPolicyResponse{}, fmt.Errorf("store: delete revoked executor ack: %w", err)
@@ -1227,6 +1231,25 @@ func (s *Store) GetExecSync(ctx context.Context, nodeID string) (state.ExecSyncS
 	}
 	if err := cacheRows.Err(); err != nil {
 		return state.ExecSyncSnapshot{}, fmt.Errorf("store: sync cache rows: %w", err)
+	}
+	// G1: demoted flow states ride the sync snapshot.
+	demotedRows, err := tx.QueryContext(ctx,
+		`SELECT provider, state_id FROM flow_state_health
+		  WHERE runtime_status = 'demoted_rot' ORDER BY provider, state_id`)
+	if err != nil {
+		return state.ExecSyncSnapshot{}, fmt.Errorf("store: sync demoted flow states: %w", err)
+	}
+	defer func() { _ = demotedRows.Close() }()
+	snap.DemotedFlowStates = []string{}
+	for demotedRows.Next() {
+		var p, st string
+		if err := demotedRows.Scan(&p, &st); err != nil {
+			return state.ExecSyncSnapshot{}, fmt.Errorf("store: sync demoted scan: %w", err)
+		}
+		snap.DemotedFlowStates = append(snap.DemotedFlowStates, p+"/"+st)
+	}
+	if err := demotedRows.Err(); err != nil {
+		return state.ExecSyncSnapshot{}, fmt.Errorf("store: sync demoted rows: %w", err)
 	}
 	return snap, nil
 }

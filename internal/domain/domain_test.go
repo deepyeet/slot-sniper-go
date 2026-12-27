@@ -237,7 +237,7 @@ func enumCases() []enumCase {
 			(*domain.ObserveVerdict).UnmarshalText,
 		),
 		enumCaseFor("ApprovalKind",
-			[]string{"ask_book", "ask_change", "compile_down"},
+			[]string{"ask_book", "ask_change", "compile_down", "ask_spend", "flow_patch", "first_attempt"},
 			[]string{"ASK_BOOK", "book", "compile-down"},
 			"",
 			domain.AllApprovalKinds,

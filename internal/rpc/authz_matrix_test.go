@@ -26,14 +26,15 @@ type expectedRoute struct {
 }
 
 var (
-	expOwner    = []authz.PrincipalClass{authz.PrincipalClassOwner}
-	expExecutor = []authz.PrincipalClass{authz.PrincipalClassExecutor}
+	expOwner     = []authz.PrincipalClass{authz.PrincipalClassOwner}
+	expExecutor  = []authz.PrincipalClass{authz.PrincipalClassExecutor}
+	expResponder = []authz.PrincipalClass{authz.PrincipalClassGateResponder}
 )
 
-// expected43 is PLAN.md Rev 7 §2.4 verbatim (#1..#42) plus
+// expected54 is PLAN.md Rev 7 §2.4 verbatim (#1..#42) plus
 // route #43 code relay (2026-12-22): executor-only, no
 // idempotency key, never cacheable (single-use code).
-var expected43 = []expectedRoute{
+var expected54 = []expectedRoute{
 	{"GET", "/v1/health", authz.OpHealth, []authz.PrincipalClass{authz.PrincipalClassOwner, authz.PrincipalClassExecutor, authz.PrincipalClassAgent}, false, false},
 	{"GET", "/v1/status", authz.OpStatusRead, []authz.PrincipalClass{authz.PrincipalClassOwner, authz.PrincipalClassAgent}, false, false},
 	{"GET", "/v1/metrics", authz.OpMetricsRead, expOwner, false, false},
@@ -77,6 +78,20 @@ var expected43 = []expectedRoute{
 	{"POST", "/v1/cache/lookup", authz.OpCacheLookup, expExecutor, false, false},
 	{"POST", "/v1/cache/propose-compile", authz.OpCompilePropose, expExecutor, true, true},
 	{"POST", "/v1/code-relay/request", authz.OpCodeRelayRequest, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/open", authz.OpGateOpen, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/{episode_id}/wait", authz.OpGateWait, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/{episode_id}/cancel", authz.OpGateCancel, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/capabilities", authz.OpGateCapabilities, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/flow-health", authz.OpFlowHealthReport, expExecutor, false, false},
+	{"POST", "/v1/gates/exec/once-intent", authz.OpRecordOnceIntent, expExecutor, false, false},
+	{"POST", "/v1/gates/pull/pending", authz.OpGatePullPending, expResponder, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/claim", authz.OpGatePullClaim, expResponder, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/heartbeat", authz.OpGatePullHeartbeat, expResponder, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/complete", authz.OpGatePullAnswer, expResponder, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/abandon", authz.OpGatePullAbandon, expResponder, false, false},
+	{"POST", "/v1/gates/exec/{episode_id}/report", authz.OpGateReport, expExecutor, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/observation", authz.OpGatePullObservation, expResponder, false, false},
+	{"POST", "/v1/gates/pull/{episode_id}/actions", authz.OpGatePullActions, expResponder, false, false},
 }
 
 func sameClassSet(a, b []authz.PrincipalClass) bool {
@@ -95,18 +110,18 @@ func sameClassSet(a, b []authz.PrincipalClass) bool {
 	return true
 }
 
-func TestRouteTableVerbatim43Routes40Ops(t *testing.T) {
+func TestRouteTableAuthzMatrixExhaustiveAgentCeilingStill4Ops(t *testing.T) {
 	routes := rpc.RouteTable()
-	if len(routes) != 43 {
-		t.Fatalf("RouteTable has %d routes, want 43", len(routes))
+	if len(routes) != 57 {
+		t.Fatalf("RouteTable has %d routes, want 57", len(routes))
 	}
-	if len(expected43) != 43 {
-		t.Fatalf("expected43 has %d routes, want 43", len(expected43))
+	if len(expected54) != 57 {
+		t.Fatalf("expected54 has %d routes, want 57", len(expected54))
 	}
 	opCount := make(map[authz.Op]int)
 	agentRoutes := 0
 	for i, route := range routes {
-		want := expected43[i]
+		want := expected54[i]
 		if route.Method != want.method || route.Path != want.path || route.Op != want.op {
 			t.Errorf("route #%d = %s %s op %s, want %s %s op %s",
 				i+1, route.Method, route.Path, route.Op, want.method, want.path, want.op)
@@ -143,8 +158,8 @@ func TestRouteTableVerbatim43Routes40Ops(t *testing.T) {
 	if agentRoutes != 4 {
 		t.Errorf("agent_ctl allowed on %d routes, want exactly 4", agentRoutes)
 	}
-	if len(opCount) != 40 {
-		t.Errorf("route table has %d distinct ops, want 40", len(opCount))
+	if len(opCount) != 54 {
+		t.Errorf("route table has %d distinct ops, want 54", len(opCount))
 	}
 	if opCount[authz.OpWatchWrite] != 3 || opCount[authz.OpExecutorAdmin] != 2 {
 		t.Errorf("OpWatchWrite=%d OpExecutorAdmin=%d, want 3 and 2",
@@ -207,6 +222,12 @@ func testAuthorizer(t *testing.T) *authz.Authorizer {
 			Accounts: []string{"*"},
 		},
 		{
+			ID: "responder-1", Class: config.ClassGateResponder,
+			RequiredTag: transport.TagGateResponder, NodeID: "node-responder-1",
+			Accounts: []string{"acc-1"}, ResponderClass: "mailbox_poller",
+			GateTypes: []string{"gate_mailbox_check"}, BearerSHA256: "f9a1d1c034185a2a67106740f3da8d823333a2c92018e4916f16bddcaddb51ec",
+		},
+		{
 			ID: "agent-1", Class: config.ClassAgentCtl,
 			RequiredTag: transport.TagAgentCtl, NodeID: "node-agent-1",
 			Accounts: []string{"acc-1"},
@@ -239,14 +260,16 @@ var callerAddrs = map[string]string{
 	"owner":           "addr-owner",
 	"executor":        "addr-exec",
 	"agent_ctl":       "addr-agent",
+	"gate_responder":  "addr-responder",
 }
 
 func testWhoIs() fakeWhoIs {
 	return fakeWhoIs{peers: map[string]transport.PeerIdentity{
-		"addr-owner":   {NodeID: "node-owner-1", UserLogin: "owner@example.com"},
-		"addr-exec":    {NodeID: "node-exec-1", Tags: []string{transport.TagExec}},
-		"addr-revoked": {NodeID: "node-exec-revoked", Tags: []string{transport.TagExec}},
-		"addr-agent":   {NodeID: "node-agent-1", Tags: []string{transport.TagAgentCtl}},
+		"addr-owner":     {NodeID: "node-owner-1", UserLogin: "owner@example.com"},
+		"addr-exec":      {NodeID: "node-exec-1", Tags: []string{transport.TagExec}},
+		"addr-revoked":   {NodeID: "node-exec-revoked", Tags: []string{transport.TagExec}},
+		"addr-agent":     {NodeID: "node-agent-1", Tags: []string{transport.TagAgentCtl}},
+		"addr-responder": {NodeID: "node-responder-1", Tags: []string{transport.TagGateResponder}},
 	}}
 }
 
@@ -284,6 +307,7 @@ func concretePath(template string) string {
 		"{run_id}", "run-1",
 		"{approval_id}", "approval-1",
 		"{pause_id}", "pause-1",
+		"{episode_id}", "gate-0123456789abcdef0123456789abcdef",
 	)
 	return replacer.Replace(template)
 }
@@ -306,6 +330,9 @@ func validRequest(route rpc.Route, caller string) *http.Request {
 	if route.RequireIdempotencyKey {
 		req.Header.Set("Idempotency-Key", "test-key-1")
 	}
+	if caller == "gate_responder" {
+		req.Header.Set("Authorization", "Bearer test-gate-bearer")
+	}
 	return req
 }
 
@@ -327,6 +354,7 @@ func TestRouteTableAuthzMatrixExhaustive(t *testing.T) {
 		{"owner", authz.PrincipalClassOwner},
 		{"executor", authz.PrincipalClassExecutor},
 		{"agent_ctl", authz.PrincipalClassAgent},
+		{"gate_responder", authz.PrincipalClassGateResponder},
 	}
 	for i, route := range rpc.RouteTable() {
 		for _, caller := range callers {

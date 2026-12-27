@@ -58,12 +58,16 @@ const (
 	// of the op matrix, so a future matrix edit cannot widen it by
 	// accident.
 	PrincipalClassAgent PrincipalClass = "agent_ctl"
+	// PrincipalClassGateResponder is the scoped pull responder
+	// (G1): only the five pull ops, only its bound gate types /
+	// accounts, bearer-checked in middleware. Never owner-class.
+	PrincipalClassGateResponder PrincipalClass = "gate_responder"
 )
 
 // Valid reports whether c is one of the three known classes.
 func (c PrincipalClass) Valid() bool {
 	switch c {
-	case PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent:
+	case PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent, PrincipalClassGateResponder:
 		return true
 	}
 	return false
@@ -125,6 +129,24 @@ const (
 	// auth code bound to a run/hold. Executor-only; the agent
 	// ceiling does not include it (agent gets 403).
 	OpCodeRelayRequest Op = "code_relay_request"
+	// G1 gate ops (54 routes / 51 ops): six executor, five pull.
+	OpGateOpen          Op = "gate_open"
+	OpGateWait          Op = "gate_wait"
+	OpGateCancel        Op = "gate_cancel"
+	OpGateCapabilities  Op = "gate_capabilities"
+	OpFlowHealthReport  Op = "flow_health_report"
+	OpRecordOnceIntent  Op = "record_once_intent"
+	OpGatePullPending   Op = "gate_pull_pending"
+	OpGatePullClaim     Op = "gate_pull_claim"
+	OpGatePullHeartbeat Op = "gate_pull_heartbeat"
+	OpGatePullAnswer    Op = "gate_pull_answer"
+	OpGatePullAbandon   Op = "gate_pull_abandon"
+	// G2 gate-report (reviewer F-B deviation: 55 routes / 52 ops at
+	// G2; G3 observation/actions bring Phase-1 to 57/54).
+	OpGateReport Op = "gate_report"
+	// G3 challenge observation/actions (57 routes / 54 ops).
+	OpGatePullObservation Op = "gate_pull_observation"
+	OpGatePullActions     Op = "gate_pull_actions"
 )
 
 // allOps is every Op in §2.4 route order (first appearance).
@@ -141,6 +163,10 @@ var allOps = []Op{
 	OpBudgetReserve, OpBudgetReconcile, OpChangerPrepare,
 	OpChangerReleaseOwn, OpPermitConsume, OpCacheLookup,
 	OpCompilePropose, OpCodeRelayRequest,
+	OpGateOpen, OpGateWait, OpGateCancel, OpGateCapabilities,
+	OpFlowHealthReport, OpRecordOnceIntent, OpGatePullPending,
+	OpGatePullClaim, OpGatePullHeartbeat, OpGatePullAnswer,
+	OpGatePullAbandon, OpGateReport, OpGatePullObservation, OpGatePullActions,
 }
 
 // AllOps returns every valid Op in §2.4 route order, as a fresh copy.
@@ -198,6 +224,20 @@ var opClasses = map[Op]map[PrincipalClass]bool{
 	OpCacheLookup:         {PrincipalClassExecutor: true},
 	OpCompilePropose:      {PrincipalClassExecutor: true},
 	OpCodeRelayRequest:    {PrincipalClassExecutor: true},
+	OpGateOpen:            {PrincipalClassExecutor: true},
+	OpGateWait:            {PrincipalClassExecutor: true},
+	OpGateCancel:          {PrincipalClassExecutor: true},
+	OpGateCapabilities:    {PrincipalClassExecutor: true},
+	OpFlowHealthReport:    {PrincipalClassExecutor: true},
+	OpRecordOnceIntent:    {PrincipalClassExecutor: true},
+	OpGatePullPending:     {PrincipalClassGateResponder: true},
+	OpGatePullClaim:       {PrincipalClassGateResponder: true},
+	OpGatePullHeartbeat:   {PrincipalClassGateResponder: true},
+	OpGatePullAnswer:      {PrincipalClassGateResponder: true},
+	OpGatePullAbandon:     {PrincipalClassGateResponder: true},
+	OpGateReport:          {PrincipalClassExecutor: true},
+	OpGatePullObservation: {PrincipalClassGateResponder: true},
+	OpGatePullActions:     {PrincipalClassGateResponder: true},
 }
 
 // agentCeiling is the hard bounded-agent ceiling: the only ops an
@@ -222,7 +262,7 @@ func AllowedClasses(op Op) []PrincipalClass {
 		return nil
 	}
 	out := make([]PrincipalClass, 0, len(allowed))
-	for _, class := range []PrincipalClass{PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent} {
+	for _, class := range []PrincipalClass{PrincipalClassOwner, PrincipalClassExecutor, PrincipalClassAgent, PrincipalClassGateResponder} {
 		if allowed[class] {
 			out = append(out, class)
 		}
@@ -267,6 +307,12 @@ type Principal struct {
 	Providers      []string
 	EnableTakeover bool
 	Revoked        bool
+	// Gate responder scope (G1; empty for other classes).
+	ResponderClass      string
+	GateTypes           []string
+	BearerSHA256        string
+	BearerPrevSHA256    string
+	BearerPrevExpiresMS int64
 }
 
 // AllowsAccount reports whether p is bound to accountID. An empty
@@ -309,6 +355,7 @@ func (p Principal) clone() Principal {
 	out := p
 	out.Accounts = append([]string(nil), p.Accounts...)
 	out.Providers = append([]string(nil), p.Providers...)
+	out.GateTypes = append([]string(nil), p.GateTypes...)
 	return out
 }
 
@@ -330,6 +377,7 @@ type ExecutorLookup func(nodeID string) (Principal, bool, error)
 type Authorizer struct {
 	owners     []config.PrincipalBinding
 	agents     []config.PrincipalBinding
+	responders []config.PrincipalBinding
 	execLookup ExecutorLookup
 }
 
@@ -366,6 +414,7 @@ func NewAuthorizer(staticBindings []config.PrincipalBinding, execLookup Executor
 		// Copy slices so later caller mutation cannot widen a binding.
 		binding.AllowedNodeIDs = append([]string(nil), binding.AllowedNodeIDs...)
 		binding.Accounts = append([]string(nil), binding.Accounts...)
+		binding.GateTypes = append([]string(nil), binding.GateTypes...)
 		switch binding.Class {
 		case config.ClassOwner:
 			for _, nodeID := range binding.AllowedNodeIDs {
@@ -381,6 +430,12 @@ func NewAuthorizer(staticBindings []config.PrincipalBinding, execLookup Executor
 			}
 			agentNodes[binding.NodeID] = true
 			a.agents = append(a.agents, binding)
+		case config.ClassGateResponder:
+			if agentNodes[binding.NodeID] || ownerNodes[binding.NodeID] {
+				return nil, fmt.Errorf("authz: gate responder StableID bound more than once")
+			}
+			agentNodes[binding.NodeID] = true
+			a.responders = append(a.responders, binding)
 		default:
 			// Unreachable while config.Validate rejects other
 			// classes; kept so a config change cannot silently
@@ -415,9 +470,26 @@ func (a *Authorizer) Resolve(peer transport.PeerIdentity) (Principal, error) {
 	}
 	isExec := peer.HasTag(transport.TagExec)
 	isAgent := peer.HasTag(transport.TagAgentCtl)
+	isResponder := peer.HasTag(transport.TagGateResponder)
 	switch {
-	case isExec && isAgent:
-		return Principal{}, fmt.Errorf("%w: ambiguous executor/agent tags", ErrUnknownPrincipal)
+	case (isExec && isAgent) || (isExec && isResponder) || (isAgent && isResponder):
+		return Principal{}, fmt.Errorf("%w: ambiguous principal tags", ErrUnknownPrincipal)
+	case isResponder:
+		for _, binding := range a.responders {
+			if binding.NodeID == peer.NodeID {
+				return Principal{
+					ID: binding.ID, Class: PrincipalClassGateResponder,
+					NodeID:              peer.NodeID,
+					Accounts:            append([]string(nil), binding.Accounts...),
+					ResponderClass:      binding.ResponderClass,
+					GateTypes:           append([]string(nil), binding.GateTypes...),
+					BearerSHA256:        binding.BearerSHA256,
+					BearerPrevSHA256:    binding.BearerPrevSHA256,
+					BearerPrevExpiresMS: binding.BearerPrevExpiresMS,
+				}, nil
+			}
+		}
+		return Principal{}, fmt.Errorf("%w: unregistered gate responder node", ErrUnknownPrincipal)
 	case isExec:
 		return a.resolveExecutor(peer.NodeID)
 	case isAgent:

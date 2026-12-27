@@ -16,6 +16,7 @@ import (
 	"errors"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,26 @@ import (
 )
 
 const fakeRelayCode = "731905"
+
+// syncBuffer is a mutex-guarded log sink: background coord
+// loops write logs concurrently with test reads (race-found
+// on dev-vm x86, 2026-12-27).
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
 
 // standingBookPolicy puts watch-1 in the posture the relay
 // requires: AUTO, not alert-only, identity secret_ref present
@@ -98,7 +119,7 @@ func TestCodeRelayExecutorAllowedAgentAndOwnerForbidden(t *testing.T) {
 		}
 		return fakeRelayCode, nil
 	}
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	logger := slog.New(slog.NewTextHandler(&logBuf, nil))
 	f := newFixtureCodeRelay(t, relay, logger, standingBookPolicy)
 	ctx := context.Background()
@@ -334,7 +355,7 @@ func TestCodeRelayRelayFailureIsGenericNeedsCode(t *testing.T) {
 	relay := func(context.Context, rpc.CodeRelayRequest) (string, error) {
 		return "", errors.New("mailbox detail that must not echo " + fakeRelayCode)
 	}
-	var logBuf bytes.Buffer
+	var logBuf syncBuffer
 	f := newFixtureCodeRelay(t, relay, slog.New(slog.NewTextHandler(&logBuf, nil)), standingBookPolicy)
 	leaseID, gen, runID := sagaLease(t, f)
 	_, err := f.exec.RequestEmailCode(context.Background(), boundCodeRelayRequest(leaseID, gen, runID))

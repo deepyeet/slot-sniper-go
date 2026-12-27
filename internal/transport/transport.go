@@ -43,6 +43,9 @@ const (
 	TagCoord    = "tag:r-ss-coord"
 	TagExec     = "tag:p-ss-exec"
 	TagAgentCtl = "tag:p-ss-agent-ctl"
+	// TagGateResponder is the scoped pull-responder principal
+	// (G1 OD-1 prep; enrollment is an owner action).
+	TagGateResponder = "tag:p-ss-gate-responder"
 )
 
 // taggedDevicesLogin is the UserProfile.LoginName Tailscale reports

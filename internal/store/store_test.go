@@ -111,8 +111,8 @@ func TestOpenReopenIsIdempotent(t *testing.T) {
 	if err := s2.reader.QueryRowContext(ctx, `SELECT COUNT(*) FROM schema_migrations`).Scan(&migrations); err != nil {
 		t.Fatalf("count migrations: %v", err)
 	}
-	if watches != 1 || migrations != 1 {
-		t.Errorf("after reopen watches=%d migrations=%d, want 1/1 (no re-apply)", watches, migrations)
+	if watches != 1 || migrations != 2 {
+		t.Errorf("after reopen watches=%d migrations=%d, want 1/2 (0001+0002_gates, no re-apply)", watches, migrations)
 	}
 }
 

@@ -226,6 +226,17 @@ func assemble(cfg Config, coordCfg config.CoordConfig, st *store.Store, ownsStor
 			sagaTTL: time.Duration(coordCfg.SagaLeaseTTLSeconds) * time.Second,
 		},
 	}
+	// G1: gate routing + human-push availability from config
+	// (defaults fail-closed: no surface/channel = unavailable).
+	if len(coordCfg.GateRoutes) > 0 {
+		if err := st.SetGateRoutes(coordCfg.GateRoutes); err != nil {
+			return nil, fmt.Errorf("coord: gate routes: %w", err)
+		}
+	}
+	// Human-push channel requires signed webhook (OD-3):
+	// URL without HMAC secret file = unavailable, fail-closed.
+	st.SetHumanGateAvailability(coordCfg.HumanCompletionSurfaceDeclared,
+		coordCfg.WebhookURL != "" && coordCfg.WebhookHMACSecretFile != "")
 	authorizer, err := authz.NewAuthorizer(coordCfg.Principals, svc.executorLookup)
 	if err != nil {
 		return nil, fmt.Errorf("coord: authorizer: %w", err)
@@ -241,7 +252,13 @@ func assemble(cfg Config, coordCfg config.CoordConfig, st *store.Store, ownsStor
 	sink := cfg.Sink
 	if sink == nil {
 		if coordCfg.WebhookURL != "" {
-			webhook, err := notify.NewWebhookSink(coordCfg.WebhookURL, coordCfg.WebhookAllowHosts, nil)
+			var webhook notify.Sink
+			var err error
+			if coordCfg.WebhookHMACSecretFile != "" {
+				webhook, err = notify.NewSignedWebhookSink(coordCfg.WebhookURL, coordCfg.WebhookAllowHosts, nil, coordCfg.WebhookHMACSecretFile)
+			} else {
+				webhook, err = notify.NewWebhookSink(coordCfg.WebhookURL, coordCfg.WebhookAllowHosts, nil)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("coord: webhook sink: %w", err)
 			}

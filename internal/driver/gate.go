@@ -46,6 +46,9 @@ type EndpointRule struct {
 	PathPattern   string // e.g. "/api/v1/reservations/{held_id}"
 	IsDestructive bool
 	IsPayment     bool
+	// CaptureSafe (G4b): default false. Capture gate ANDs this
+	// with method + forbidden-name denylist; never sufficient alone.
+	CaptureSafe bool
 }
 
 // ActionKind classifies the egress an ActionIntent describes.
