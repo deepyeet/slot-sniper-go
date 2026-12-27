@@ -109,6 +109,8 @@ unconditionally and makes zero network calls:
     slot-sniper capture --provider example_cafe \
       --out <manifest.json> --i-have-owner-capture-go --dry-run
 
+`--dry-run` is required — there is no implicit mode; omitting
+it (without `--live`) is a usage error and writes nothing.
 The manifest is a structural fixture: endpoint shapes with
 `hypothesis` provenance, the flow-state skeleton (S0-S11 +
 gates G1/G2 with kinds/levels/budgets), and the redaction

@@ -42,6 +42,11 @@ type manualCodeEntry struct {
 	// attempt increments per reopen so help-notification
 	// dedupe keys stay distinct across code retries.
 	attempt int
+	// notified is set only after the needs_code help outbox
+	// enqueue succeeds (markNotified). Until then every poll
+	// re-reports notify, so a transient enqueue failure
+	// retries on the next poll instead of losing the wake-up.
+	notified bool
 }
 
 type manualCodeRegistry struct {
@@ -61,11 +66,16 @@ func (r *manualCodeRegistry) pruneLocked(now time.Time) {
 }
 
 // noteRequest registers (or refreshes) the pending request for
-// one executor poll. It reports whether this is the first
-// registration for the attempt, so the caller enqueues the
-// needs_code help notification exactly once. A re-request after
-// a code was consumed (saga retry after a rejected code) opens
-// a fresh attempt for the same binding.
+// one executor poll. It reports whether the needs_code help
+// notification still needs enqueueing for this attempt: true
+// on first registration and on every later poll until the
+// caller confirms a successful enqueue via markNotified. The
+// caller retries with the same dedupe key, so a transient
+// enqueue failure cannot lose the wake-up and a retry after
+// an ambiguous failure cannot double-notify (the outbox
+// insert is INSERT OR IGNORE on the dedupe key). A re-request
+// after a code was consumed (saga retry after a rejected
+// code) opens a fresh attempt for the same binding.
 func (r *manualCodeRegistry) noteRequest(req rpc.CodeRelayRequest, now time.Time) (notify bool, attempt int) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -88,8 +98,21 @@ func (r *manualCodeRegistry) noteRequest(req rpc.CodeRelayRequest, now time.Time
 		return true, attempt
 	}
 	// Same attempt polling again: keep any submitted code.
+	// Notify again only if no enqueue has succeeded yet.
 	e.req = req
-	return false, e.attempt
+	return !e.notified, e.attempt
+}
+
+// markNotified records that the needs_code help notification
+// for this attempt was enqueued successfully, so later polls
+// stop retrying. A stale attempt number (the binding already
+// reopened as a fresh attempt) marks nothing.
+func (r *manualCodeRegistry) markNotified(req rpc.CodeRelayRequest, attempt int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if e, ok := r.entries[manualKey(req.RunID, req.HoldID)]; ok && e.attempt == attempt {
+		e.notified = true
+	}
 }
 
 // submit stores the operator's code for an exact pending

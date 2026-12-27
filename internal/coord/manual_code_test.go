@@ -1,6 +1,7 @@
 package coord
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -36,8 +37,14 @@ func TestManualCodeRegistryOnceOnlyBindingExpiry(t *testing.T) {
 	if !notify || attempt != 1 {
 		t.Fatalf("first note = (%v,%d), want (true,1)", notify, attempt)
 	}
-	if notify, _ := r.noteRequest(req, now.Add(time.Second)); notify {
-		t.Fatal("poll re-registration notified again, want dedupe")
+	// Until an enqueue success is confirmed, polls keep
+	// reporting notify so the wake-up retries.
+	if notify, _ := r.noteRequest(req, now.Add(time.Second)); !notify {
+		t.Fatal("poll before confirmed enqueue did not re-notify, want retry")
+	}
+	r.markNotified(req, attempt)
+	if notify, _ := r.noteRequest(req, now.Add(2*time.Second)); notify {
+		t.Fatal("poll re-registration notified again after confirmed enqueue, want dedupe")
 	}
 	if got := r.pendingCount(now); got != 1 {
 		t.Fatalf("pendingCount = %d, want 1", got)
@@ -81,5 +88,55 @@ func TestManualCodeRegistryOnceOnlyBindingExpiry(t *testing.T) {
 	}
 	if got := r.pendingCount(expired); got != 0 {
 		t.Fatalf("pendingCount after expiry = %d, want 0", got)
+	}
+}
+
+// Wake-up retry: a failed help-outbox enqueue must not lose
+// the needs_code notification. The next executor poll retries
+// with the same dedupe key (so an ambiguous failure cannot
+// double-notify), and polls stop enqueueing once one succeeds.
+func TestNeedsCodeWakeUpRetriesAfterEnqueueFailure(t *testing.T) {
+	now := time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)
+	req := manualReq(now)
+	var keys, kinds, watches []string
+	failuresLeft := 1
+	b := &backend{enqueueHelp: func(_ context.Context, watchID, dedupeKey, kind string, _ any) error {
+		watches = append(watches, watchID)
+		keys = append(keys, dedupeKey)
+		kinds = append(kinds, kind)
+		if failuresLeft > 0 {
+			failuresLeft--
+			return errors.New("simulated transient store failure")
+		}
+		return nil
+	}}
+	ctx := context.Background()
+
+	// Poll 1: enqueue fails; wake-up must stay owed.
+	b.notifyNeedsCode(ctx, req, now)
+	if len(keys) != 1 {
+		t.Fatalf("enqueue calls after failed poll = %d, want 1", len(keys))
+	}
+	// Poll 2: retry succeeds with the identical dedupe key.
+	b.notifyNeedsCode(ctx, req, now.Add(2*time.Second))
+	if len(keys) != 2 {
+		t.Fatalf("enqueue calls after retry poll = %d, want 2 (wake-up lost on failure)", len(keys))
+	}
+	if keys[0] != keys[1] || keys[0] != "needs_code:run-1:hold-1:1" {
+		t.Fatalf("dedupe keys = %q, want same key needs_code:run-1:hold-1:1 on retry", keys)
+	}
+	for i := range keys {
+		if kinds[i] != "needs_code" || watches[i] != "watch-1" {
+			t.Fatalf("enqueue %d kind/watch = %q/%q, want needs_code/watch-1", i, kinds[i], watches[i])
+		}
+	}
+	// Poll 3: notified; no further enqueue.
+	b.notifyNeedsCode(ctx, req, now.Add(4*time.Second))
+	if len(keys) != 2 {
+		t.Fatalf("enqueue calls after success = %d, want 2 (no re-notify)", len(keys))
+	}
+	// Pending state survives the failure/retry cycle.
+	if got := b.manualCodes.pendingCount(now); got != 1 {
+		t.Fatalf("pendingCount = %d, want 1", got)
 	}
 }

@@ -43,6 +43,10 @@ type backend struct {
 	// (route #58): pending needs_code bindings and RAM-only
 	// single-use submitted codes.
 	manualCodes manualCodeRegistry
+	// enqueueHelp overrides the store help-outbox enqueue;
+	// nil in production (store), set by tests to simulate
+	// enqueue failure.
+	enqueueHelp func(ctx context.Context, watchID, dedupeKey, kind string, payload any) error
 }
 
 var _ rpc.Backend = (*backend)(nil)
@@ -641,21 +645,12 @@ func (b *backend) RequestEmailCode(ctx context.Context, call rpc.Call, req rpc.C
 		// learns none of which predicate failed.
 		return rpc.CodeRelayResponse{}, rpc.Forbidden("forbidden")
 	}
-	// Manual relay: register the pending needs_code (first
-	// registration enqueues one LOUD help notification; executor
-	// polls dedupe), then take an operator-submitted code if one
-	// is waiting. This runs only after lease re-validation, so
-	// a fabricated binding can neither register nor consume.
-	if notify, attempt := b.manualCodes.noteRequest(req, now); notify {
-		_ = b.st.EnqueueHelpOutbox(ctx, req.WatchID,
-			"needs_code:"+req.RunID+":"+req.HoldID+":"+strconv.Itoa(attempt), "needs_code",
-			map[string]any{
-				"help_state": "needs_code", "run_id": req.RunID,
-				"hold_id": req.HoldID, "watch_id": req.WatchID,
-				"slot_id": req.SlotID, "date": req.Date,
-				"hold_expires_at": req.HoldExpiresAt.UTC().Format(time.RFC3339),
-			})
-	}
+	// Manual relay: register the pending needs_code and make
+	// sure its LOUD help notification is enqueued, then take
+	// an operator-submitted code if one is waiting. This runs
+	// only after lease re-validation, so a fabricated binding
+	// can neither register nor consume.
+	b.notifyNeedsCode(ctx, req, now)
 	if code, ok := b.manualCodes.take(req, now); ok {
 		return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusCode, Code: code}, nil
 	}
@@ -676,6 +671,39 @@ func (b *backend) RequestEmailCode(ctx context.Context, call rpc.Call, req rpc.C
 		return needsCode()
 	}
 	return rpc.CodeRelayResponse{Status: rpc.CodeRelayStatusCode, Code: code}, nil
+}
+
+// notifyNeedsCode registers one executor poll in the manual
+// registry and enqueues the LOUD needs_code help notification
+// if no enqueue has succeeded yet for this attempt. The
+// attempt is marked notified only on enqueue success: on
+// failure it stays un-notified, so the next executor poll
+// retries with the same dedupe key (the outbox insert is
+// INSERT OR IGNORE on that key, so a retry after an
+// ambiguous failure cannot double-notify). A transient store
+// failure therefore cannot lose the wake-up; the poll itself
+// still answers needs_code and the store error is not echoed
+// to the executor.
+func (b *backend) notifyNeedsCode(ctx context.Context, req rpc.CodeRelayRequest, now time.Time) {
+	notify, attempt := b.manualCodes.noteRequest(req, now)
+	if !notify {
+		return
+	}
+	enqueue := b.enqueueHelp
+	if enqueue == nil {
+		enqueue = b.st.EnqueueHelpOutbox
+	}
+	if err := enqueue(ctx, req.WatchID,
+		"needs_code:"+req.RunID+":"+req.HoldID+":"+strconv.Itoa(attempt), "needs_code",
+		map[string]any{
+			"help_state": "needs_code", "run_id": req.RunID,
+			"hold_id": req.HoldID, "watch_id": req.WatchID,
+			"slot_id": req.SlotID, "date": req.Date,
+			"hold_expires_at": req.HoldExpiresAt.UTC().Format(time.RFC3339),
+		}); err != nil {
+		return // un-notified: next poll retries, same dedupe key
+	}
+	b.manualCodes.markNotified(req, attempt)
 }
 
 // SubmitEmailCode is route #58: owner-only manual code submit.

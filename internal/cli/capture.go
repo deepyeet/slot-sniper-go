@@ -65,9 +65,13 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	out := fs.String("out", "", "manifest output path (required, must not exist)")
 	ownerGo := fs.Bool("i-have-owner-capture-go", false, "owner capture approval present")
 	allowPOSTs := fs.Bool("allow-prehold-nav-posts", false, "allow pre-hold navigation POSTs in capture gate")
-	dryRun := fs.Bool("dry-run", false, "structural manifest only, zero network (the only mode)")
+	dryRun := fs.Bool("dry-run", false, "structural manifest only, zero network (required; the only available mode)")
 	live := fs.Bool("live", false, "attempt live capture (unavailable; refuses, zero network)")
 	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if fs.NArg() > 0 {
+		fmt.Fprintf(stderr, "slot-sniper capture: unexpected arguments %q (usage: capture --provider <name> --out <manifest.json> --i-have-owner-capture-go --dry-run)\n", fs.Args())
 		return 2
 	}
 	if *provider == "" || *out == "" {
@@ -76,6 +80,12 @@ func runCapture(args []string, stdout, stderr io.Writer) int {
 	}
 	if *dryRun && *live {
 		fmt.Fprintln(stderr, "slot-sniper capture: --dry-run and --live are mutually exclusive")
+		return 2
+	}
+	if !*dryRun && !*live {
+		// No implicit mode: the operator must say --dry-run
+		// explicitly (or --live, which refuses unavailable).
+		fmt.Fprintln(stderr, "slot-sniper capture: --dry-run is required (the only available mode; --live refuses as unavailable)")
 		return 2
 	}
 	if !*ownerGo {

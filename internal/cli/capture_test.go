@@ -90,10 +90,14 @@ func TestCaptureDryRunManifestStructural(t *testing.T) {
 func TestCaptureRefusals(t *testing.T) {
 	dir := t.TempDir()
 	cases := map[string][]string{
-		"unknown provider": {"--provider", "nope", "--out", filepath.Join(dir, "a.json"), "--i-have-owner-capture-go"},
-		"missing owner go": {"--provider", "example_cafe", "--out", filepath.Join(dir, "b.json")},
+		"unknown provider": {"--provider", "nope", "--out", filepath.Join(dir, "a.json"),
+			"--i-have-owner-capture-go", "--dry-run"},
+		"missing owner go": {"--provider", "example_cafe", "--out", filepath.Join(dir, "b.json"),
+			"--dry-run"},
 		"dry-run plus live": {"--provider", "example_cafe", "--out", filepath.Join(dir, "c.json"),
 			"--i-have-owner-capture-go", "--dry-run", "--live"},
+		"positional arg": {"--provider", "example_cafe", "--out", filepath.Join(dir, "d.json"),
+			"--i-have-owner-capture-go", "--dry-run", "extra"},
 	}
 	for name, args := range cases {
 		var stdout, stderr bytes.Buffer
@@ -101,10 +105,23 @@ func TestCaptureRefusals(t *testing.T) {
 			t.Errorf("%s: exit 0, want refusal (stderr %s)", name, stderr.String())
 		}
 	}
+	// No mode flag: --dry-run is required, no implicit dry-run.
+	noModeOut := filepath.Join(dir, "nomode.json")
+	var noModeStdout, noModeStderr bytes.Buffer
+	code := runCapture([]string{
+		"--provider", "example_cafe", "--out", noModeOut,
+		"--i-have-owner-capture-go",
+	}, &noModeStdout, &noModeStderr)
+	if code != 2 || !strings.Contains(noModeStderr.String(), "--dry-run is required") {
+		t.Fatalf("missing --dry-run exit = %d stderr = %s, want 2 --dry-run required", code, noModeStderr.String())
+	}
+	if _, err := os.Stat(noModeOut); !os.IsNotExist(err) {
+		t.Fatalf("missing --dry-run wrote a manifest: %v", err)
+	}
 	// --live refuses typed-unavailable and writes no manifest.
 	liveOut := filepath.Join(dir, "live.json")
 	var stdout, stderr bytes.Buffer
-	code := runCapture([]string{
+	code = runCapture([]string{
 		"--provider", "example_cafe", "--out", liveOut,
 		"--i-have-owner-capture-go", "--live",
 	}, &stdout, &stderr)
