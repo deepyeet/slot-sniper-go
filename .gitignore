@@ -1,0 +1,6 @@
+dist/
+*.db
+*.db-*
+*.log
+*.exe
+probe-*

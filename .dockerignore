@@ -1,0 +1,13 @@
+# Keep the build context to source only: no docs, no local state,
+# no prior build output. Anything credential-shaped must never enter
+# an image layer.
+.git
+docs
+dist
+*.db
+*.db-*
+*.log
+*.exe
+probe-*
+**/*_test.go
+*.md
