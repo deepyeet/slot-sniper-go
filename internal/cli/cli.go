@@ -45,6 +45,7 @@ Usage:
   slot-sniper exec   --config <exec.toml> [--unsafe-loopback-test --loopback-peer <id>] [--enroll]
   slot-sniper ctl    --config <ctl.toml> [--unsafe-loopback-test --loopback-peer <id>] [--enroll] [--agent-ctl] <command> [args]
   slot-sniper doctor --coord-config <coord.toml> --policy <policy.toml>
+  slot-sniper capture --provider <name> --out <manifest.json> --i-have-owner-capture-go --dry-run
   slot-sniper version
 
 ctl commands:

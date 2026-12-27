@@ -57,13 +57,44 @@ type ProviderInfo struct {
 	Name      string
 	AlertOnly bool
 	Specs     []provider.EndpointSpec
+	// FlowStates is the structural flow skeleton (IDs, kinds,
+	// verification levels, gate types/budgets) for capture
+	// prep manifests. No anchors, hosts, or identity material.
+	FlowStates []FlowStateInfo
+}
+
+// FlowStateInfo is one structural flow-state row.
+type FlowStateInfo struct {
+	ID        string
+	Kind      string
+	Level     string
+	ActionID  string
+	GateType  string
+	BudgetSec int64
+}
+
+func cafeFlowStates() []FlowStateInfo {
+	graph := examplecafe.FlowGraph()
+	out := make([]FlowStateInfo, 0, len(graph.States))
+	for _, st := range graph.States {
+		info := FlowStateInfo{
+			ID: st.ID, Kind: string(st.Kind),
+			Level: string(st.Level), ActionID: st.ActionID,
+		}
+		if st.Gate != nil {
+			info.GateType = string(st.Gate.GateType)
+			info.BudgetSec = int64(st.Gate.Budget.Seconds())
+		}
+		out = append(out, info)
+	}
+	return out
 }
 
 // ProviderCatalog returns the providers Assemble wires, sorted by
 // name, with their live (non-fakesite) endpoint specs.
 func ProviderCatalog() []ProviderInfo {
 	infos := []ProviderInfo{
-		{Name: examplecafe.ProviderName, AlertOnly: examplecafe.New().AlertOnly(), Specs: examplecafe.DefaultEndpointSpecs()},
+		{Name: examplecafe.ProviderName, AlertOnly: examplecafe.New().AlertOnly(), Specs: examplecafe.DefaultEndpointSpecs(), FlowStates: cafeFlowStates()},
 		{Name: weversejp.ProviderName, AlertOnly: false, Specs: weversejp.DefaultEndpointSpecs()},
 		{Name: weverseshop.ProviderName, AlertOnly: true, Specs: weverseshop.New().EndpointSpecs()},
 	}
