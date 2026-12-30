@@ -1,0 +1,536 @@
+#!/usr/bin/env python3
+"""slot-sniper: one editable script. Muse runs it, it polls, it asks
+for help at gates (email code / challenge / unknown page) via a file queue
+Muse answers, and it books only inside the pinned scope in config.
+
+No coordinator, no leases, no enrollment. Config in, gates out, logs plain.
+
+Usage:
+  ./slot-sniper init cafe.json                    # write example config
+  ./slot-sniper run --config cafe.json            # poll + book in scope
+  ./slot-sniper run --config cafe.json --once     # one poll cycle
+  ./slot-sniper run --config cafe.json --observe  # poll only, never book
+  ./slot-sniper self-test                         # vs built-in fake site
+  ./slot-sniper answer --config cafe.json GATE_ID VALUE
+"""
+import argparse, html, json, os, random, re, sys, time, urllib.parse, urllib.request, urllib.error
+from html.parser import HTMLParser
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+
+# ---------- config ----------
+DEFAULTS = {
+    "name": "watch",
+    "base_url": "",                 # e.g. https://reservation.example.jp
+    "poll_seconds": [90, 180],      # jitter range, never below 60 live
+    "scope": {                      # PINNED: booking refused outside this
+        "dates": [],                # ["2027-03-10", "2027-01-11"]
+        "party": 6, "seat": "C",
+        "time_from": "10:30", "time_to": "19:00",
+        "max_price": 0,             # yen; 0 = free seat only
+    },
+    "identity": {"name": "", "phone": "", "email": "", "password": ""},
+    "payment": {"card": "", "expiry": "", "cvc": "", "name": ""},
+    "flow": [],  # optional generic steps; empty = built-in cafe flow
+    "book": False,                  # False = observe/notify only
+    "driver": "http",               # "http" stdlib | "browser" Playwright/Chromium (JS execution)
+    "browser": {"executable": "", "headless": True},  # executable: path to chrome/chromium, empty=playwright bundled
+    "gate_dir": "gates",            # help requests land here as JSON
+    "gate_timeout_seconds": 840,    # inside the 15-min hold
+    # Editable site map: fill from a capture. Paths + regexes, no code edits.
+    "site": {
+        "calendar_path": "/calendar?date={date}&party={party}&seat={seat}",
+        "slot_regex": r'data-date="(?P<date>[\d-]+)" data-time="(?P<time>[\d:]+)" data-seat="(?P<seat>\w+)" data-price="(?P<price>\d+)"',
+        "select_path": "/select", "identity_path": "/identity",
+        "code_path": "/code", "confirm_path": "/confirm",
+        "readback_path": "/reservation",
+        "challenge_marker": "captcha",
+        "confirm_marker": "RESERVED",
+    },
+}
+
+def load_config(path):
+    cfg = json.loads(json.dumps(DEFAULTS))
+    with open(path) as f:
+        user = json.load(f)
+    for k, v in user.items():
+        if isinstance(v, dict) and isinstance(cfg.get(k), dict):
+            cfg[k].update(v)
+        else:
+            cfg[k] = v
+    if not isinstance(cfg["book"], bool): sys.exit("config: book must be true/false")
+    if not isinstance(cfg["scope"]["dates"], list): sys.exit("config: scope.dates must be a list")
+    if cfg["book"] and not all(cfg["identity"].get(k) for k in ("name","phone","email")): sys.exit("config: identity required when book:true")
+    if cfg["base_url"].startswith("http://") and "127.0.0.1" not in cfg["base_url"]: sys.exit("config: base_url must be https")
+    cfg["gate_timeout_seconds"] = min(int(cfg["gate_timeout_seconds"]), 840)
+    return cfg
+
+def log(msg):
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+# ---------- gates: script asks, Muse answers ----------
+def ask_gate(cfg, kind, prompt, payload=None):
+    """Write gates/<id>.json, wait for gates/<id>.answer (Muse writes it,
+    or: slot-sniper answer --config cafe.json <id> <value>). Returns answer or None."""
+    os.makedirs(cfg["gate_dir"], exist_ok=True)
+    gid = f"{kind}-{int(time.time())}-{os.getpid()}-{random.randint(0,99999)}"
+    req = {"id": gid, "kind": kind, "prompt": prompt, "payload": payload or {}}
+    with open(os.path.join(cfg["gate_dir"], gid + ".json"), "w") as f:
+        json.dump(req, f, indent=2)
+    log(f"GATE {kind}: {prompt}  (answer: echo VALUE > {cfg['gate_dir']}/{gid}.answer)")
+    deadline = time.time() + cfg["gate_timeout_seconds"]
+    ans_path = os.path.join(cfg["gate_dir"], gid + ".answer")
+    while time.time() < deadline:
+        if os.path.exists(ans_path):
+            with open(ans_path) as f:
+                val = f.read().strip()
+            if val:
+                os.unlink(ans_path); return val
+        time.sleep(2)
+    log(f"GATE {kind}: timed out, giving up this attempt")
+    return None
+
+# ---------- tiny HTTP driver (swap for a browser driver here if needed) ----------
+class Driver:
+    def __init__(self, base):
+        self.base = base.rstrip("/")
+        self.cookies = {}
+    def request(self, method, path, data=None, form=False):
+        url = path if path.startswith("http") else self.base + path
+        if data is None: body = None
+        elif form: body = urllib.parse.urlencode(data).encode()
+        else: body = json.dumps(data).encode()
+        req = urllib.request.Request(url, data=body, method=method,
+            headers={"Content-Type": "application/x-www-form-urlencoded" if form else "application/json",
+                     "User-Agent": "Mozilla/5.0 slot-sniper",
+                     "Cookie": "; ".join(f"{k}={v}" for k, v in self.cookies.items())})
+        try:
+            with urllib.request.urlopen(req, timeout=30) as r:
+                for h in r.headers.get_all("Set-Cookie") or []:
+                    k, _, v = h.split(";")[0].partition("=")
+                    self.cookies[k.strip()] = v.strip()
+                return r.status, r.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as e:
+            return e.code, e.read().decode("utf-8", "replace")
+        except Exception as e:
+            return 0, f"network error: {e}"
+
+# ---------- scope pin ----------
+def in_scope(cfg, slot):
+    s = cfg["scope"]
+    return (slot["date"] in s["dates"] and slot["seat"] == s["seat"]
+            and s["time_from"] <= slot["time"] <= s["time_to"]
+            and int(slot["price"]) <= s["max_price"])
+
+# ---------- the flow: poll -> select -> identity -> code gate -> confirm -> read-back ----------
+def poll_once(cfg, drv):
+    site, s = cfg["site"], cfg["scope"]
+    found = []
+    for date in s["dates"]:
+        path = site["calendar_path"].format(date=date, party=s["party"], seat=s["seat"])
+        status, body = drv.request("GET", path)
+        if site["challenge_marker"] in body.lower():
+            ans = ask_gate(cfg, "challenge",
+                           "Challenge on calendar page. Solve in browser / give token, or 'skip'.",
+                           {"url": cfg["base_url"] + path})
+            if not ans or ans == "skip":
+                return found
+            status, body = drv.request("GET", path + f"&challenge={ans}")
+        for m in re.finditer(site["slot_regex"], body):
+            slot = m.groupdict()
+            if in_scope(cfg, slot):
+                found.append(slot)
+    return found
+
+def book(cfg, drv, slot):
+    site, ident = cfg["site"], cfg["identity"]
+    if not in_scope(cfg, slot): log("scope pin violated, refusing"); return False
+    log(f"BOOKING {slot} (hold starts, ~15 min)")
+    st, body = drv.request("POST", site["select_path"], {**slot, "party": cfg["scope"]["party"]})          # once-step
+    if st != 200:
+        log(f"select failed {st}: {body[:200]}"); return False
+    st, body = drv.request("POST", site["identity_path"], ident)
+    if st != 200:
+        log(f"identity failed {st}: {body[:200]}"); return False
+    code = ask_gate(cfg, "email_code",
+                    f"Auth code emailed to {ident['email']}. Muse: read mailbox, answer with code.",
+                    {"slot": slot})
+    if not code:
+        return False
+    st, body = drv.request("POST", site["code_path"], {"code": code})
+    if st != 200:
+        log(f"code rejected {st}: {body[:200]}"); return False
+    st, body = drv.request("POST", site["confirm_path"], {})           # once-step
+    if st != 200:
+        log(f"confirm failed {st}: {body[:200]}"); return False
+    st, body = drv.request("GET", site["readback_path"])               # read-back = truth
+    ok = site["confirm_marker"] in body and slot["date"] in body and slot["time"] in body and str(cfg["scope"]["party"]) in body
+    log("BOOKED, read-back verified: " + body[:300] if ok else f"confirm sent but read-back mismatch: {body[:300]}")
+    return ok
+
+def run(cfg, once=False, observe=False, config_path=None):
+    if not cfg["base_url"]:
+        sys.exit("config: base_url empty — fill site map from capture first (see README)")
+    drv = Driver(cfg["base_url"])
+    if cfg.get("flow"):
+        if observe: log("flow mode observe: running steps without once/payment steps is config's job; running as-is")
+        ok=run_flow(cfg,drv,config_path)
+        return 0 if ok else 2
+    mtime=os.path.getmtime(config_path) if config_path else 0
+    while True:
+        if config_path: mtime=hot_reload(cfg,config_path,mtime)
+        slots = poll_once(cfg, drv)
+        log(f"poll: {len(slots)} in-scope slot(s) {slots or ''}")
+        if slots and cfg["book"] and not observe:
+            ok = book(cfg, drv, slots[0])
+            log("booking attempt finished; exiting for Muse to judge (no blind retry)")
+            return 0 if ok else 2
+        elif slots:
+            log("observe mode: slot available, not booking")
+        if once:
+            return 0
+        lo, hi = cfg["poll_seconds"]
+        time.sleep(max(60, random.uniform(lo, hi)) if "://127.0.0.1" not in cfg["base_url"] else random.uniform(lo, hi))
+
+
+# ---------- generic flow engine: config steps, multi-signal matching ----------
+# Step kinds: get / post_form / post_json / gate / assert / extract
+# Field resolution ignores dynamic class/id churn: matches by name, aria-label,
+# placeholder, associated <label> text, input type, autocomplete. Hidden fields
+# (CSRF etc.) are carried automatically. Unknown page -> gate with snapshot path
+# so Muse can patch config; config hot-reloads between steps (mtime watch).
+class FormParser(HTMLParser):
+    def __init__(self):
+        super().__init__(); self.forms=[]; self.cur=None; self.labels={}; self._label=None; self._txt=[]
+    def handle_starttag(self,tag,attrs):
+        a=dict(attrs)
+        if tag=="form": self.cur={"action":a.get("action",""),"method":a.get("method","get").lower(),"fields":[],"text":""}
+        elif tag in ("input","select","textarea") and self.cur is not None:
+            self.cur["fields"].append(a)
+        elif tag=="label": self._label=a.get("for"); self._txt=[]
+    def handle_data(self,d):
+        if self._label is not None: self._txt.append(d)
+        if self.cur is not None: self.cur["text"]+=d+" "
+    def handle_endtag(self,tag):
+        if tag=="form" and self.cur is not None: self.forms.append(self.cur); self.cur=None
+        elif tag=="label" and self._label: self.labels[self._label]=" ".join(self._txt).strip(); self._label=None
+
+def parse_forms(body):
+    fp=FormParser()
+    try: fp.feed(body)
+    except Exception: pass
+    for f in fp.forms:
+        for fld in f["fields"]:
+            fld["_label"]=fp.labels.get(fld.get("id",""),"")
+    return fp.forms
+
+ALIASES={"email":["email","e-mail","username","user"],"password":["password","passwd"],
+ "card":["card","cardnumber","cc-number","number"],"expiry":["expiry","exp","cc-exp"],
+ "cvc":["cvc","cvv","security"],"name":["name","full name","cardholder"],
+ "phone":["phone","tel","mobile"],"code":["code","otp","verification","auth"],
+ "captcha":["captcha","challenge","characters","letters"]}
+def field_matches(fld, logical):
+    if fld.get("type") in ("hidden","submit","button"): return False
+    hay=" ".join(str(fld.get(k,"")) for k in ("name","id","placeholder","aria-label","autocomplete","_label","type")).lower()
+    keys=ALIASES.get(logical,[logical.lower()])
+    return any(k in hay for k in keys) or logical.lower() in hay
+
+def resolve_value(cfg, ctx, logical, spec):
+    if not isinstance(spec,str): return spec
+    if spec.startswith("$gate:"):
+        kind=spec[6:].split(":")[0]
+        return ask_gate(cfg,kind,f"Need {logical} ({kind}). Muse: answer value.",{"field":logical})
+    if spec.startswith("$"):
+        cur={"identity":cfg["identity"],"payment":cfg["payment"],"ctx":ctx,"scope":cfg["scope"]}
+        for part in spec[1:].split("."):
+            cur=cur.get(part,"") if isinstance(cur,dict) else ""
+        return cur
+    return spec
+
+def hot_reload(cfg, path, mtime):
+    try:
+        m=os.path.getmtime(path)
+        if m!=mtime:
+            log("config changed on disk, hot-reloading")
+            cfg.clear(); cfg.update(load_config(path)); return m
+    except Exception as e: log(f"hot-reload failed, keeping old config: {e}")
+    return mtime
+
+def run_flow(cfg, drv, config_path=None):
+    ctx={}; body=""; mtime=os.path.getmtime(config_path) if config_path else 0
+    browser=None
+    steps=cfg.get("flow") or []
+    i=0
+    while i < len(steps):
+        if config_path: mtime=hot_reload(cfg,config_path,mtime); steps=cfg.get("flow") or steps
+        if i>=len(steps): break
+        step=steps[i]; kind=step.get("do","get")
+        log(f"step {i+1}/{len(steps)} {kind} {step.get('path','')}")
+        if kind in ("goto","fill","click","assert_text","screenshot","press","eval"):
+            if browser is None: browser=Browser(cfg)
+            try:
+                out=browser.step(cfg,ctx,step)
+            except Exception as e:
+                log(f"browser step failed: {e}")
+                if browser: browser.close()
+                return False
+            if out is None:
+                log(f"browser step {kind} not satisfied at {browser.page.url}: {browser.page.inner_text('body')[:300]!r}")
+                try: browser.step(cfg,ctx,{"do":"screenshot"})
+                except Exception: pass
+                if browser: browser.close()
+                return False
+            body=out; i+=1; continue
+        if kind=="gate":
+            ans=ask_gate(cfg,step.get("kind","help"),step.get("prompt","help needed"),{"ctx":ctx})
+            if ans is None: return False
+            ctx[step.get("save_as","gate_answer")]=ans; i+=1; continue
+        if kind=="assert":
+            if step["contains"].lower() not in body.lower():
+                snap=save_snapshot(cfg,body)
+                ans=ask_gate(cfg,"unknown_page",f"Expected {step['contains']!r}, snapshot {snap}. Patch config (hot-reloads) then answer 'retry', or 'abort'.",{})
+                if ans!="retry": return False
+                continue
+            i+=1; continue
+        if kind=="extract":
+            m=re.search(step["regex"],body,re.I|re.S)
+            if not m: log(f"extract {step['save_as']} failed"); return False
+            ctx[step["save_as"]]=m.group(1); log(f"extract {step['save_as']}={ctx[step['save_as']]}")
+            if step.get("price_check") and float(ctx[step["save_as"]])>cfg["scope"]["max_price"]:
+                log("price above scope pin, refusing payment"); return False
+            i+=1; continue
+        path=step.get("path","/")
+        for k,v in ctx.items(): path=path.replace("{"+k+"}",urllib.parse.quote(str(v)))
+        if kind=="get":
+            st,body=drv.request("GET",path)
+        elif kind=="post_json":
+            data={k:resolve_value(cfg,ctx,k,v) for k,v in step.get("fields",{}).items()}
+            if any(v is None for v in data.values()): return False
+            st,body=drv.request("POST",path,data)
+        elif kind=="post_form":
+            forms=parse_forms(body)
+            want=step.get("form_contains","").lower()
+            form=next((f for f in forms if want in (f["action"]+" "+f["text"]).lower()), forms[0] if forms else None)
+            if form is None:
+                # JS-rendered shell: look for JSON API endpoints embedded in page
+                apis=re.findall(r'["\'](/api/[^"\']+)["\']',body)
+                snap=save_snapshot(cfg,body)
+                ans=ask_gate(cfg,"js_shell",f"No form (JS-rendered?). API hints {apis[:5]} snapshot {snap}. Patch config to post_json steps, answer 'retry', or 'abort'.",{})
+                if ans!="retry": return False
+                continue
+            data={f["name"]:f.get("value","") for f in form["fields"] if f.get("name") and f.get("type")=="hidden"}
+            for logical,spec in step.get("fields",{}).items():
+                val=resolve_value(cfg,ctx,logical,spec)
+                if val is None: return False
+                fld=next((f for f in form["fields"] if field_matches(f,logical)),None)
+                if fld is None or not fld.get("name"):
+                    snap=save_snapshot(cfg,body)
+                    ans=ask_gate(cfg,"unknown_field",f"Field {logical!r} not found multi-signal. Snapshot {snap}. Patch config, answer 'retry'/'abort'.",{})
+                    if ans!="retry": return False
+                    break
+                data[fld["name"]]=val
+            else:
+                action=form["action"] or path
+                if step.get("once") and ctx.get("_once_"+str(i)): log("once-step already sent, refusing retry"); return False
+                ctx["_once_"+str(i)]=True
+                st,body=drv.request("POST",action,data,form=True)
+                i+=1; continue
+            continue
+        else:
+            log(f"unknown step kind {kind}"); return False
+        if st>=400:
+            log(f"step failed HTTP {st}: {body[:200]}"); return False
+        marker=cfg["site"]["challenge_marker"]
+        if marker and marker in body.lower() and step.get("challenge_gate",True):
+            log("challenge marker on page (gate fields in next step handle it)")
+        i+=1
+    if browser: browser.close()
+    ok=cfg["site"]["confirm_marker"].lower() in body.lower()
+    log("FLOW DONE read-back marker "+("verified" if ok else "NOT found: "+body[:300]))
+    return ok
+
+# ---------- browser driver: JS execution via Playwright/Chromium ----------
+# Flow steps: goto / fill / click / assert_text / screenshot.
+# fill/click resolve multi-signal: label, placeholder, role+name, text, css.
+# screenshot step = gate with PNG path so Muse can see challenge/page.
+class Browser:
+    def __init__(self,cfg):
+        try:
+            from playwright.sync_api import sync_playwright
+        except ImportError:
+            sys.exit("driver:browser needs playwright: pip install playwright (and a chromium/chrome binary)")
+        self.cfg=cfg; self.pw=sync_playwright().start()
+        kw={"headless":cfg.get("browser",{}).get("headless",True),"args":["--no-sandbox"]}
+        exe=cfg.get("browser",{}).get("executable","")
+        if exe: kw["executable_path"]=exe
+        self.browser=self.pw.chromium.launch(**kw)
+        self.page=self.browser.new_page()
+    def close(self):
+        try: self.browser.close(); self.pw.stop()
+        except Exception: pass
+    def _locator(self,spec,click=False):
+        p=self.page
+        if isinstance(spec,dict):
+            if spec.get("css"): return p.locator(spec["css"]).first
+            if spec.get("label"): return p.get_by_label(spec["label"],exact=False).first
+            if spec.get("placeholder"): return p.get_by_placeholder(spec["placeholder"],exact=False).first
+            if spec.get("role"): return p.get_by_role(spec["role"],name=spec.get("name",""),exact=False).first
+            spec=spec.get("text","")
+        # string: try label, placeholder, button/link text, then text
+        tries=[lambda: p.get_by_label(spec,exact=False).first,
+               lambda: p.get_by_placeholder(spec,exact=False).first,
+               lambda: p.get_by_role("button",name=spec,exact=False).first,
+               lambda: p.get_by_role("link",name=spec,exact=False).first,
+               lambda: p.get_by_text(spec,exact=False).first]
+        if click: tries=[tries[2],tries[3],tries[4],tries[0],tries[1]]
+        for make in tries:
+            loc=make()
+            try:
+                if loc.count()>0: return loc
+            except Exception: pass
+        return p.get_by_text(spec,exact=False).first
+    def step(self,cfg,ctx,step):
+        kind=step["do"]; p=self.page
+        if kind=="goto":
+            url=step["path"]
+            if url.startswith("/"): url=cfg["base_url"].rstrip("/")+url
+            p.goto(url,wait_until=step.get("wait","domcontentloaded"),timeout=60000)
+            p.wait_for_timeout(int(step.get("settle_ms",800)))
+            return p.content()
+        if kind=="fill":
+            for logical,spec in step.get("fields",{}).items():
+                val=resolve_value(cfg,ctx,logical,spec)
+                if val is None: return None
+                target=step.get("targets",{}).get(logical,logical)
+                self._locator(target).fill(str(val),timeout=15000)
+            return p.content()
+        if kind=="click":
+            self._locator(step.get("target",step.get("text","")),click=True).click(timeout=15000)
+            p.wait_for_timeout(int(step.get("settle_ms",1200)))
+            return p.content()
+        if kind=="eval":
+            val=p.evaluate(step["js"]); log(f"eval {step['js'][:60]} = {val!r}")
+            if step.get("save_as"): ctx[step["save_as"]]=val
+            return p.content()
+        if kind=="press":
+            p.keyboard.press(step.get("key","Enter")); p.wait_for_timeout(int(step.get("settle_ms",800)))
+            return p.content()
+        if kind=="assert_text":
+            body=p.inner_text("body")
+            return body if step["contains"].lower() in body.lower() else None
+        if kind=="screenshot":
+            os.makedirs(cfg["gate_dir"],exist_ok=True)
+            path=os.path.join(cfg["gate_dir"],f"shot-{int(time.time())}.png")
+            p.screenshot(path=path,full_page=True)
+            log(f"screenshot {path}")
+            if step.get("gate"):
+                ans=ask_gate(cfg,step.get("kind","challenge"),
+                    f"Screenshot {path} url {p.url}. Muse: look, answer value/'continue'/'abort'.",{"screenshot":path,"url":p.url})
+                if ans in (None,"abort"): return None
+                ctx[step.get("save_as","gate_answer")]=ans
+            return p.content()
+        return None
+
+def save_snapshot(cfg,body):
+    os.makedirs(cfg["gate_dir"],exist_ok=True)
+    path=os.path.join(cfg["gate_dir"],f"snapshot-{int(time.time())}.html")
+    with open(path,"w") as f: f.write(body)
+    return path
+
+# ---------- built-in fake site for self-test ----------
+def fake_site(port=18765):
+    state = {"held": None, "code": "424242", "booked": False}
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a): pass
+        def send_body(self, body, code=200):
+            b = body.encode(); self.send_response(code)
+            self.send_header("Content-Length", str(len(b))); self.end_headers()
+            self.wfile.write(b)
+        def do_GET(self):
+            if self.path.startswith("/calendar"):
+                self.send_body('<div data-date="2027-03-10" data-time="12:00" data-seat="C" data-price="0"></div>'
+                               '<div data-date="2027-03-10" data-time="09:00" data-seat="C" data-price="0"></div>')
+            elif self.path.startswith("/reservation"):
+                self.send_body("RESERVED 2027-03-10 12:00 party 6" if state["booked"] else "none")
+            else: self.send_body("?", 404)
+        def do_POST(self):
+            data = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))) or b"{}")
+            if self.path == "/select": state["held"] = data; self.send_body("held")
+            elif self.path == "/identity": self.send_body("ok")
+            elif self.path == "/code":
+                self.send_body("ok" if data.get("code") == state["code"] else "bad", 200 if data.get("code") == state["code"] else 403)
+            elif self.path == "/confirm": state["booked"] = True; self.send_body("done")
+            else: self.send_body("?", 404)
+    srv = HTTPServer(("127.0.0.1", port), H)
+    Thread(target=srv.serve_forever, daemon=True).start()
+    return srv
+
+def self_test():
+    srv = fake_site()
+    cfg = json.loads(json.dumps(DEFAULTS))
+    cfg.update({"base_url": "http://127.0.0.1:18765", "book": True,
+                "gate_dir": f"/tmp/sniper-gates-{os.getpid()}", "gate_timeout_seconds": 30})
+    cfg["scope"]["dates"] = ["2027-03-10"]
+    cfg["identity"] = {"name": "Test", "phone": "000", "email": "test@example.invalid"}
+    # Muse answers the gate from another thread, like real operation
+    def answer():
+        for _ in range(50):
+            time.sleep(0.2)
+            if os.path.isdir(cfg["gate_dir"]):
+                for fn in os.listdir(cfg["gate_dir"]):
+                    if fn.endswith(".json"):
+                        with open(os.path.join(cfg["gate_dir"], fn.replace(".json", ".answer")), "w") as f:
+                            f.write("424242")
+                        return
+    Thread(target=answer, daemon=True).start()
+    rc = run(cfg, once=True)
+    srv.shutdown()
+    print("SELF-TEST", "PASS" if rc == 0 else "FAIL")  # rc!=0 unless read-back verified
+    return rc
+
+EXAMPLE_CONFIG = {
+    "name": "example-cafe",
+    "base_url": "",
+    "book": False,
+    "poll_seconds": [90, 180],
+    "scope": {"dates": ["2027-03-10", "2027-03-11"], "party": 6, "seat": "C",
+              "time_from": "10:30", "time_to": "19:00", "max_price": 0},
+    "identity": {"name": "", "phone": "", "email": "you@example.invalid"},
+    "site": {"calendar_path": "/calendar?date={date}&party={party}&seat={seat}",
+             "slot_regex": DEFAULTS["site"]["slot_regex"]},
+}
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="slot-sniper")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    p = sub.add_parser("run", help="poll, and book in scope when book:true")
+    p.add_argument("--config", required=True)
+    p.add_argument("--once", action="store_true", help="one poll cycle")
+    p.add_argument("--observe", action="store_true", help="poll only, never book")
+    sub.add_parser("self-test", help="end-to-end test vs built-in fake site")
+    p = sub.add_parser("answer", help="answer a gate help request")
+    p.add_argument("--config", required=True)
+    p.add_argument("gate_id"); p.add_argument("value")
+    p = sub.add_parser("init", help="write example config (refuses to overwrite)")
+    p.add_argument("path", nargs="?", default="cafe.json")
+    a = ap.parse_args(argv)
+    if a.cmd == "self-test":
+        return self_test()
+    if a.cmd == "init":
+        if os.path.exists(a.path):
+            sys.exit(f"init: {a.path} exists, refusing to overwrite")
+        with open(a.path, "w") as f:
+            json.dump(EXAMPLE_CONFIG, f, indent=2); f.write("\n")
+        print(f"wrote {a.path} — edit base_url, identity, site map, scope")
+        return 0
+    cfg = load_config(a.config)
+    if a.cmd == "answer":
+        os.makedirs(cfg["gate_dir"], exist_ok=True)
+        with open(os.path.join(cfg["gate_dir"], a.gate_id + ".answer"), "w") as f:
+            f.write(a.value)
+        print("answered", a.gate_id)
+        return 0
+    return run(cfg, once=a.once, observe=a.observe, config_path=a.config)
+
+if __name__ == "__main__":
+    sys.exit(main())

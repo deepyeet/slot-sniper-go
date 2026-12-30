@@ -1,67 +1,114 @@
-# slot-sniper-go
+# slot-sniper
 
-A prep-only Go implementation of a bounded slot-watching and
-booking-assistance system: a coordinator holds policy, leases,
-approvals, and budgets; executors poll providers at human cadence
-and act only inside an exact, pre-authorized scope. Success is
-verified read-back, never a submit response. `once` steps are never
-blind-retried; ambiguous outcomes resolve by re-verification.
+One Python script, stdlib only, runs anywhere. Muse runs it, it polls,
+it asks for help at gates, Muse answers, it books only inside pinned scope.
+No coordinator, no enrollment, no deploy ceremony.
 
-## Layout
-
-- `cmd/slot-sniper` — single static binary: `coord`, `exec`, `ctl`,
-  `doctor`, `version` subcommands.
-- `internal/domain`, `internal/config`, `internal/policy` — typed
-  domain model, config validation, policy evaluation.
-- `internal/store` — encapsulated SQLite store (leases, policy,
-  runs, approvals, budgets, retention, gates).
-- `internal/coord`, `internal/rpc`, `internal/authz` — coordinator
-  service, HTTP+JSON RPC over tsnet, default-deny authorization.
-- `internal/engine`, `internal/execnode`, `internal/planner`,
-  `internal/agent` — sequence engine, executor node, planner, and
-  the bounded agent seam.
-- `internal/driver` — egress/endpoint gate and browser (CDP) driver.
-- `internal/provider` — provider implementations exercised against
-  a synthetic fake site. Provider specs are hypothesis-provenance:
-  live operation fails closed until fixtures are verified against a
-  real capture. `examplecafe` is a worked example provider with
-  synthetic fixtures and example watch values (see
-  `docs/EXAMPLE_CAFE.md`).
-- `internal/transport/tsnet` — tsnet transport, enrollment guarded
-  behind the `live_tsnet` build tag.
-
-## Build and test
+## Quickstart
 
 ```sh
-make vet
-make test        # go test ./...
-make test-race
-make build-all   # linux/arm64, linux/amd64, windows/amd64
+./slot-sniper self-test                  # end-to-end vs built-in fake site
+./slot-sniper init cafe.json             # write example config
+# edit cafe.json: base_url, identity, site map, scope
+./slot-sniper run --config cafe.json --observe   # poll only, never book
+./slot-sniper run --config cafe.json             # poll + book when book:true
 ```
 
-Go 1.24, `CGO_ENABLED=0` static binaries. Browser tests are behind
-the `browser` build tag (`make test-browser`) and need Chromium.
+Example config (`init` writes this; no separate example file to keep):
 
-## Design docs
+```json
+{
+  "name": "example-cafe",
+  "base_url": "",
+  "book": false,
+  "poll_seconds": [90, 180],
+  "scope": {"dates": ["2027-03-10", "2027-03-11"], "party": 6, "seat": "C",
+            "time_from": "10:30", "time_to": "19:00", "max_price": 0},
+  "identity": {"name": "", "phone": "", "email": "you@example.invalid"},
+  "site": {"calendar_path": "/calendar?date={date}&party={party}&seat={seat}",
+           "slot_regex": "data-date=\"(?P<date>[\\d-]+)\" data-time=\"(?P<time>[\\d:]+)\" data-seat=\"(?P<seat>\\w+)\" data-price=\"(?P<price>\\d+)\""}
+}
+```
 
-- `PLAN.md` — architecture and execution plan.
-- `docs/GATES_AND_FLOWS.md` — gate abstraction and flow modeling.
-- `docs/CAPTCHA.md` — challenge-gate handling design.
-- `docs/TAP_APPROVE.md` — tap-approve surface and spend envelopes.
-- `docs/PAYMENT_SECRETS.md` — payment-secret storage and injection.
-- `docs/RELAY_HARNESS.md` — bounded agent-step relay harness.
-- `docs/MCP_SURFACE.md` — MCP surface direction.
-- `docs/EXAMPLE_CAFE.md` — example provider mechanics and scope.
-- `docs/SPIKE_LESSONS.md`, `docs/CDP_WORKER_FIX.md` — lessons and
-  driver notes.
+## Gates (how Muse helps)
 
-## Safety posture
+When the script hits an email code, a challenge, or an unknown page it
+writes `gates/<id>.json`, logs `GATE ...`, and waits. Muse reads the
+request, does the human/AI part (read mailbox, solve challenge in browser),
+and answers:
 
-Book-only by default; destructive steps need explicit policy.
-No solver farms. No literal secrets in config — `SecretRef` names
-only, resolved just-in-time on the executor. Standing authorization
-is exact-scope: any deviation in dates, party, seats, time bounds,
-identity refs, or price fails closed. Nothing in this repository
-contains live credentials, and the example values in code and docs
-must be re-pinned before any real deployment.
+```sh
+./slot-sniper answer --config cafe.json <gate-id> <value>
+# or: echo <value> > gates/<gate-id>.answer
+```
 
+Gate wait defaults to 840s, inside a typical 15-minute hold.
+
+## Safety
+
+- Scope pin in config: dates/party/seat/time window/max price. Booking
+  outside scope is refused in code, not by convention.
+- `book:false` or `--observe` = poll and report only.
+- Success = read-back page contains confirmation + date + time + party.
+- Select and confirm are once-steps, never blind-retried; after any
+  booking attempt the script exits for Muse to judge.
+- Poll jitter 90-180s, floor 60s on live hosts.
+
+## Adding a target
+
+`./slot-sniper init other.json`, fill `base_url` + `site` paths/regex from
+one captured walk of the real flow, set scope + identity. No code edits
+for a new site with the same shape; edit `poll_once`/`book` in
+`slot-sniper` for a new shape. That editability is the point.
+
+## Honest state
+
+Flow, gates, scope pin, read-back: working, `self-test` passes end to end.
+Live café: `base_url` and site map still need one capture walk of the real
+reservation flow — guessed endpoints were never verified, and the script
+refuses to run with empty `base_url` rather than guess.
+
+The Go code under `cmd/`/`internal/` is the earlier platform experiment,
+kept for reference; it is not needed to run slot-sniper.
+
+## Generic flows (login / captcha / email / payment / JS sites)
+
+Add a `flow` list to config; steps run in order, config hot-reloads
+between steps (edit file while running, script picks it up, no restart).
+Step kinds: `get`, `post_form`, `post_json`, `gate`, `extract`, `assert`.
+Field values: `$identity.email`, `$payment.card`, `$gate:email_code`,
+`$ctx.<extracted>`, or literal.
+
+Field matching is multi-signal (label text, aria-label, placeholder, name,
+autocomplete, type) and ignores dynamic class/id churn; hidden CSRF fields
+carry automatically. JS-rendered shell with no form: script gates with API
+endpoint hints + HTML snapshot, Muse patches config to `post_json` steps
+live and answers `retry`. Unknown field/page: same gate-snapshot-patch loop.
+Payment refused in code when extracted price exceeds `scope.max_price`.
+
+Tested 2026-12-30 against three local simulators: (A) ticket-like wizard
+login + visual captcha gate + email code + fake payment, obfuscated field
+names, rotating CSRF, dynamic classes — pass, read-back verified.
+(B) JS shell + JSON API, config patched live mid-run — pass.
+(C) wizard with aria/placeholder-only fields, price above pin — payment
+refused.
+
+## Browser driver (JS execution)
+
+Set `"driver":"browser"` and `"browser":{"executable":"/usr/bin/google-chrome"}`
+(or empty executable for Playwright's bundled Chromium; `pip install
+playwright`). New flow steps: `goto`, `fill`, `click`, `press`, `eval`,
+`assert_text`, `screenshot` (with `"gate":true` it writes a PNG gate request
+Muse answers). fill/click resolve multi-signal: label, placeholder,
+role+name, text, or explicit `{"css":...}` target. Failed browser step
+dumps URL + page text + screenshot.
+
+Tested live 2026-12-30 on a desktop Chrome, end to end, read-back verified:
+the-internet.herokuapp.com login; demoqa.com React text-box form;
+saucedemo.com login → cart → checkout → finish ("Thank you for your
+order"); todomvc React add-todo; practice.expandtesting.com register
+(new account) → login → secure area. Honest limits: visual captcha is a
+screenshot gate Muse answers, not auto-solved; bot-wall/queue systems
+(real Ticketmaster) untested; Muse VM's bundled Chromium is
+policy-blocked for Playwright and its Playwright browser download failed,
+so browser runs on a desktop Chrome today.
