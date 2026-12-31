@@ -6,3 +6,5 @@ dist/
 probe-*
 gates/
 cafe.json
+browser-profile/
+.venv/
