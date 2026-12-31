@@ -19,14 +19,19 @@ Example config (`init` writes this; no separate example file to keep):
 ```json
 {
   "name": "example-cafe",
-  "base_url": "",
+  "base_url": "https://reserve.example.jp",
+  "driver": "browser",
+  "browser": {"executable": "/usr/bin/google-chrome", "headless": true},
   "book": false,
   "poll_seconds": [90, 180],
   "scope": {"dates": ["2027-03-10", "2027-03-11"], "party": 6, "seat": "C",
             "time_from": "10:30", "time_to": "19:00", "max_price": 0},
   "identity": {"name": "", "phone": "", "email": "you@example.invalid"},
-  "site": {"calendar_path": "/calendar?date={date}&party={party}&seat={seat}",
-           "slot_regex": "data-date=\"(?P<date>[\\d-]+)\" data-time=\"(?P<time>[\\d:]+)\" data-seat=\"(?P<seat>\\w+)\" data-price=\"(?P<price>\\d+)\""}
+  "site": {"kind": "reserve_calendar",
+           "agree_text": "Agree to terms",
+           "proceed_text": "Go to the Reservation Page",
+           "auth_path": "/reserve/auth_confirm",
+           "seat_times": ["11:10", "13:15", "15:20", "17:25", "19:30"]}
 }
 ```
 
@@ -64,9 +69,17 @@ for a new site with the same shape; edit `poll_once`/`book` in
 ## Honest state
 
 Flow, gates, scope pin, read-back: working, `self-test` passes end to end.
-Live café: `base_url` and site map still need one capture walk of the real
-reservation flow — guessed endpoints were never verified, and the script
-refuses to run with empty `base_url` rather than guess.
+Captured reservation flow (site.kind reserve_calendar, 2026-12-31):
+terms checkbox label, proceed, human-verification gate (screenshot,
+Muse answers grid cells 1-9), email-auth info, step1 party select +
+calendar month navigation + date cell (Full/N/A status logged), step2
+seat/time cells parsed with full/N/A markers and no-seats bounce banner.
+Seat C times 11:10/13:15/15:20/17:25/19:30; scope window 10:30-19:00
+excludes 19:30 in code. Live observe verified 2026-12-31: challenge gate
+answered, party 6, target month reached, both target dates Full, 0 slots,
+no hold/booking. Observe only for this flow today: book:true refuses
+until hold/identity/code/confirm steps are wired from a live slot.
+Identity stays in local gitignored config (cafe.json, gates/).
 
 The Go code under `cmd/`/`internal/` is the earlier platform experiment,
 kept for reference; it is not needed to run slot-sniper.

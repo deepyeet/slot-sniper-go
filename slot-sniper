@@ -24,7 +24,7 @@ DEFAULTS = {
     "base_url": "",                 # e.g. https://reservation.example.jp
     "poll_seconds": [90, 180],      # jitter range, never below 60 live
     "scope": {                      # PINNED: booking refused outside this
-        "dates": [],                # ["2027-03-10", "2027-01-11"]
+        "dates": [],                # ["2027-03-10", "2027-03-11"]
         "party": 6, "seat": "C",
         "time_from": "10:30", "time_to": "19:00",
         "max_price": 0,             # yen; 0 = free seat only
@@ -46,6 +46,20 @@ DEFAULTS = {
         "readback_path": "/reservation",
         "challenge_marker": "captcha",
         "confirm_marker": "RESERVED",
+        # Captured 2026-12-31 reservation flow (terms -> human verification
+        # -> step1 party/calendar -> step2 seat/time cells). Labels are
+        # config so a site wording change is an edit, not a code change.
+        "kind": "",                 # "reserve_calendar" = browser cafe flow
+        "agree_text": "Agree to terms",
+        "proceed_text": "Go to the Reservation Page",
+        "auth_path": "/reserve/auth_confirm",
+        "challenge_begin": "Begin", "challenge_confirm": "Confirm",
+        "make_reservation_text": "Make a Reservation",
+        "challenge_cell_css": "button.amzn-grid-cell",
+        "seat_times": ["11:10","13:15","15:20","17:25","19:30"],
+        "full_markers": ["満席","Full","FULL","×","✕"],
+        "na_markers": ["N/A","―","受付終了"],
+        "bounce_markers": ["空席がありません","no seats","No availability","満席です"],
     },
 }
 
@@ -172,6 +186,8 @@ def run(cfg, once=False, observe=False, config_path=None):
     if not cfg["base_url"]:
         sys.exit("config: base_url empty — fill site map from capture first (see README)")
     drv = Driver(cfg["base_url"])
+    if cfg.get("site",{}).get("kind")=="reserve_calendar":
+        return cafe_run(cfg, once=once, observe=observe, config_path=config_path)
     if cfg.get("flow"):
         if observe: log("flow mode observe: running steps without once/payment steps is config's job; running as-is")
         ok=run_flow(cfg,drv,config_path)
@@ -192,6 +208,135 @@ def run(cfg, once=False, observe=False, config_path=None):
         lo, hi = cfg["poll_seconds"]
         time.sleep(max(60, random.uniform(lo, hi)) if "://127.0.0.1" not in cfg["base_url"] else random.uniform(lo, hi))
 
+
+# ---------- captured reservation-calendar flow (browser) ----------
+# Terms checkbox -> proceed -> human-verification gate (screenshot, Muse
+# answers grid cell numbers) -> step1 party + calendar dates -> step2
+# seat/time cells. Observe mode never clicks a slot cell (no hold).
+def parse_seat_cells(text, cfg):
+    """Step2 text -> slot dicts. A time cell is available only when its
+    segment carries no full / N/A marker. Scope pin (dates, seat, time
+    window incl. excluding 19:30 when time_to=19:00, price) via in_scope."""
+    site=cfg["site"]; slots=[]
+    bounce=any(m.lower() in text.lower() for m in site.get("bounce_markers",[]))
+    for date in cfg["scope"]["dates"]:
+        for t in site.get("seat_times",[]):
+            for m in re.finditer(re.escape(t), text):
+                nxt=min([text.find(t2,m.end()) for t2 in site.get("seat_times",[]) if text.find(t2,m.end())>0] or [m.start()+80])
+                seg=text[m.start():nxt]
+                if any(x in seg for x in site.get("full_markers",[])): continue
+                if any(x in seg for x in site.get("na_markers",[])): continue
+                slot={"date":date,"time":t,"seat":cfg["scope"]["seat"],"price":"0"}
+                if in_scope(cfg,slot) and slot not in slots: slots.append(slot)
+                break
+    return slots, bounce
+
+
+def calendar_status(text, date):
+    """Step1 calendar: status for target day (Full / N/A / other).
+    Cells render as day newline status; prev-month spill precedes day 1."""
+    pairs=re.findall(r"(?m)^(\d{1,2})\n([^\n]+)$",text)
+    day=int(date[-2:]); start=0
+    for i,(d,st) in enumerate(pairs):
+        if d=="1" and i>0 and pairs[i-1][0] in ("30","31"): start=i; break
+    for d,st in pairs[start:]:
+        if int(d)==day: return st.strip()
+    return ""
+
+def cafe_poll_once(cfg):
+    """One observe cycle. Returns (slots, bounce). Never holds/books."""
+    br=Browser(cfg); pg=br.page; site=cfg["site"]
+    try:
+        pg.goto(cfg["base_url"].rstrip("/")+"/",wait_until="domcontentloaded",timeout=60000)
+        pg.wait_for_timeout(2000)
+        try: pg.get_by_text(site["agree_text"],exact=False).first.click(timeout=10000)
+        except Exception: log("cafe: agree label not found, continuing")
+        pg.wait_for_timeout(600)
+        try: br._locator(site["proceed_text"],click=True).click(timeout=10000)
+        except Exception as e: log(f"cafe: proceed click failed: {e}"); return [],False
+        pg.wait_for_timeout(3000)
+        for rnd in range(3):
+            if "auth_confirm" not in pg.url: break
+            # solved: email-auth info page reuses auth_confirm URL
+            if site["make_reservation_text"] in pg.inner_text("body"): break
+            try: pg.get_by_role("button",name=site["challenge_begin"]).first.click(timeout=8000); pg.wait_for_timeout(3500)
+            except Exception: pass
+            problem=""
+            try: problem=pg.locator(".amzn-captcha-problem").first.inner_text(timeout=3000)
+            except Exception: pass
+            os.makedirs(cfg["gate_dir"],exist_ok=True)
+            shot=os.path.join(cfg["gate_dir"],f"challenge-{int(time.time())}.png")
+            pg.screenshot(path=shot,full_page=True)
+            ans=ask_gate(cfg,"challenge",
+                f"Human verification: {problem!r}. Screenshot {shot}. Answer grid cell numbers 1-9 space-separated, or abort.",
+                {"screenshot":shot,"url":pg.url,"problem":problem})
+            if not ans or ans=="abort": return [],False
+            cells=pg.locator(site["challenge_cell_css"])
+            for tok in re.findall(r"[1-9]",ans):
+                idx=int(tok)-1
+                if idx<cells.count(): cells.nth(idx).click(timeout=5000); pg.wait_for_timeout(300)
+            pg.get_by_role("button",name=site["challenge_confirm"]).first.click(timeout=8000)
+            pg.wait_for_timeout(4000)
+            log(f"cafe: challenge round {rnd+1} answered, now {pg.url}")
+        if "auth_confirm" in pg.url and site["make_reservation_text"] not in pg.inner_text("body"):
+            log("cafe: still on human verification after 3 rounds"); return [],False
+        try:
+            br._locator(site["make_reservation_text"],click=True).click(timeout=8000)
+            pg.wait_for_timeout(3000)
+        except Exception: pass
+        log(f"cafe: step1 {pg.url} text: {pg.inner_text('body')[:600]!r}")
+        slots_all=[]; bounce_any=False
+        for date in cfg["scope"]["dates"]:
+            party=str(cfg["scope"]["party"])
+            try:
+                sel=pg.locator("select").first
+                if sel.count(): sel.select_option(party,timeout=5000); pg.wait_for_timeout(1200)
+            except Exception: log("cafe: party select not found/failed")
+            # navigate calendar month to target (display: YYYY年M月)
+            ty,tm=int(date[:4]),int(date[5:7])
+            for _ in range(14):
+                m=re.search(r"(\d{4})年(\d{1,2})月",pg.inner_text("body"))
+                if not m: break
+                cy,cm=int(m.group(1)),int(m.group(2))
+                if (cy,cm)==(ty,tm): break
+                label="Next Month" if (ty,tm)>(cy,cm) else "Prev Month"
+                try: pg.get_by_text(label,exact=False).first.click(timeout=6000)
+                except Exception: log(f"cafe: {label} click failed"); break
+                pg.wait_for_timeout(1500)
+            day=str(int(date[-2:]))
+            clicked=bool(pg.evaluate("""(day)=>{
+              const els=[...document.querySelectorAll("a,button,td,div,span,li")];
+              const cand=els.filter(e=>{const t=(e.innerText||"").trim();
+                return t===day || (t.startsWith(day) && t.charCodeAt(day.length)===10);})
+                .sort((a,b)=>(a.innerText.length-b.innerText.length));
+              if(!cand.length) return false;
+              cand[0].scrollIntoView(); cand[0].click(); return true;} """,day))
+            pg.wait_for_timeout(2500)
+            text=pg.inner_text("body")
+            log(f"cafe: date {date} calendar={calendar_status(text,date)!r} clicked={clicked} url={pg.url} text: {text[-1200:]!r}")
+            slots,bounce=parse_seat_cells(text,cfg)
+            slots=[s for s in slots if s["date"]==date]
+            slots_all+=slots; bounce_any=bounce_any or bounce
+            if bounce: log(f"cafe: bounce banner (no seats) for {date}")
+            try: pg.go_back(timeout=8000); pg.wait_for_timeout(1500)
+            except Exception: pass
+        return slots_all,bounce_any
+    finally:
+        br.close()
+
+def cafe_run(cfg, once=False, observe=False, config_path=None):
+    if cfg["book"] and not observe:
+        log("cafe: booking path not wired past observe yet; refusing to hold/book")
+        return 2
+    mtime=os.path.getmtime(config_path) if config_path else 0
+    while True:
+        if config_path: mtime=hot_reload(cfg,config_path,mtime)
+        slots,bounce=cafe_poll_once(cfg)
+        log(f"cafe poll: {len(slots)} in-scope slot(s) {slots or ''} bounce={bounce}")
+        if slots: log("observe: slot available, not booking (no hold placed)")
+        if once: return 0
+        lo,hi=cfg["poll_seconds"]
+        time.sleep(max(60,random.uniform(lo,hi)))
 
 # ---------- generic flow engine: config steps, multi-signal matching ----------
 # Step kinds: get / post_form / post_json / gate / assert / extract
@@ -364,7 +509,8 @@ class Browser:
         exe=cfg.get("browser",{}).get("executable","")
         if exe: kw["executable_path"]=exe
         self.browser=self.pw.chromium.launch(**kw)
-        self.page=self.browser.new_page()
+        ua=cfg.get("browser",{}).get("user_agent","Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/131 Safari/537.36")
+        self.page=self.browser.new_context(user_agent=ua).new_page()
     def close(self):
         try: self.browser.close(); self.pw.stop()
         except Exception: pass
@@ -483,6 +629,12 @@ def self_test():
                             f.write("424242")
                         return
     Thread(target=answer, daemon=True).start()
+    pcfg=json.loads(json.dumps(DEFAULTS)); pcfg["scope"]["dates"]=["2027-03-10"]
+    txt="C seat 11:10 満席 13:15 N/A 15:20 ○ 17:25 ○ 19:30 ○"
+    slots,bounce=parse_seat_cells(txt,pcfg)
+    assert [s["time"] for s in slots]==["15:20","17:25"], slots
+    assert parse_seat_cells("空席がありません",pcfg)[1] is True
+    assert calendar_status("31\n満席\n1\n満席\n10\n満席\n11\n未開放\n", "2027-03-11")=="未開放"
     rc = run(cfg, once=True)
     srv.shutdown()
     print("SELF-TEST", "PASS" if rc == 0 else "FAIL")  # rc!=0 unless read-back verified
@@ -490,14 +642,19 @@ def self_test():
 
 EXAMPLE_CONFIG = {
     "name": "example-cafe",
-    "base_url": "",
+    "base_url": "https://reserve.example.jp",
+    "driver": "browser",
+    "browser": {"executable": "/usr/bin/google-chrome", "headless": True},
     "book": False,
     "poll_seconds": [90, 180],
     "scope": {"dates": ["2027-03-10", "2027-03-11"], "party": 6, "seat": "C",
               "time_from": "10:30", "time_to": "19:00", "max_price": 0},
     "identity": {"name": "", "phone": "", "email": "you@example.invalid"},
-    "site": {"calendar_path": "/calendar?date={date}&party={party}&seat={seat}",
-             "slot_regex": DEFAULTS["site"]["slot_regex"]},
+    "site": {"kind": "reserve_calendar",
+             "agree_text": "Agree to terms",
+             "proceed_text": "Go to the Reservation Page",
+             "auth_path": "/reserve/auth_confirm",
+             "seat_times": ["11:10", "13:15", "15:20", "17:25", "19:30"]},
 }
 
 def main(argv=None):
