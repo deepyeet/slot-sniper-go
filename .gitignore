@@ -1,10 +1,7 @@
-dist/
-*.db
-*.db-*
-*.log
-*.exe
-probe-*
-gates/
 cafe.json
+*.local.json
+gates/
 browser-profile/
 .venv/
+__pycache__/
+*.log

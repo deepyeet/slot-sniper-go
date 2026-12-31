@@ -67,30 +67,60 @@ def load_config(path):
     cfg = json.loads(json.dumps(DEFAULTS))
     with open(path) as f:
         user = json.load(f)
+    if not isinstance(user, dict): sys.exit("config: top level must be an object")
     for k, v in user.items():
         if isinstance(v, dict) and isinstance(cfg.get(k), dict):
             cfg[k].update(v)
         else:
             cfg[k] = v
     if not isinstance(cfg["book"], bool): sys.exit("config: book must be true/false")
-    if not isinstance(cfg["scope"]["dates"], list): sys.exit("config: scope.dates must be a list")
+    s = cfg["scope"]
+    if not isinstance(s["dates"], list) or not all(
+            isinstance(d, str) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", d) for d in s["dates"]):
+        sys.exit("config: scope.dates must be a list of YYYY-MM-DD")
+    if not isinstance(s["party"], int) or not 1 <= s["party"] <= 20:
+        sys.exit("config: scope.party must be an integer 1-20")
+    for k in ("time_from", "time_to"):
+        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(s[k])):
+            sys.exit(f"config: scope.{k} must be HH:MM")
+    if s["time_from"] > s["time_to"]: sys.exit("config: scope time window inverted")
+    if not isinstance(s["max_price"], (int, float)) or s["max_price"] < 0:
+        sys.exit("config: scope.max_price must be >= 0")
+    ps = cfg["poll_seconds"]
+    if not (isinstance(ps, list) and len(ps) == 2
+            and all(isinstance(x, (int, float)) and x > 0 for x in ps) and ps[0] <= ps[1]):
+        sys.exit("config: poll_seconds must be [lo, hi] with 0 < lo <= hi")
     if cfg["book"] and not all(cfg["identity"].get(k) for k in ("name","phone","email")): sys.exit("config: identity required when book:true")
-    if cfg["base_url"].startswith("http://") and "127.0.0.1" not in cfg["base_url"]: sys.exit("config: base_url must be https")
-    cfg["gate_timeout_seconds"] = min(int(cfg["gate_timeout_seconds"]), 840)
+    host = urllib.parse.urlparse(cfg["base_url"]).hostname or ""
+    if cfg["base_url"].startswith("http://") and host not in ("127.0.0.1", "localhost"):
+        sys.exit("config: base_url must be https (http only for localhost)")
+    cfg["gate_timeout_seconds"] = max(10, min(int(cfg["gate_timeout_seconds"]), 840))
     return cfg
 
 def log(msg):
     print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+def redact(cfg, text):
+    """Strip identity/payment values before logging page text."""
+    for section in ("identity", "payment"):
+        for v in cfg.get(section, {}).values():
+            if v and len(str(v)) >= 3:
+                text = text.replace(str(v), "<redacted>")
+    return text
 
 # ---------- gates: script asks, Muse answers ----------
 def ask_gate(cfg, kind, prompt, payload=None):
     """Write gates/<id>.json, wait for gates/<id>.answer (Muse writes it,
     or: slot-sniper answer --config cafe.json <id> <value>). Returns answer or None."""
     os.makedirs(cfg["gate_dir"], exist_ok=True)
+    try: os.chmod(cfg["gate_dir"], 0o700)
+    except OSError: pass
     gid = f"{kind}-{int(time.time())}-{os.getpid()}-{random.randint(0,99999)}"
     req = {"id": gid, "kind": kind, "prompt": prompt, "payload": payload or {}}
-    with open(os.path.join(cfg["gate_dir"], gid + ".json"), "w") as f:
+    req_path = os.path.join(cfg["gate_dir"], gid + ".json")
+    with open(req_path, "w") as f:
         json.dump(req, f, indent=2)
+    os.chmod(req_path, 0o600)
     log(f"GATE {kind}: {prompt}  (answer: echo VALUE > {cfg['gate_dir']}/{gid}.answer)")
     deadline = time.time() + cfg["gate_timeout_seconds"]
     ans_path = os.path.join(cfg["gate_dir"], gid + ".answer")
@@ -99,9 +129,14 @@ def ask_gate(cfg, kind, prompt, payload=None):
             with open(ans_path) as f:
                 val = f.read().strip()
             if val:
-                os.unlink(ans_path); return val
+                os.unlink(ans_path)
+                try: os.unlink(req_path)
+                except OSError: pass
+                return val
         time.sleep(2)
     log(f"GATE {kind}: timed out, giving up this attempt")
+    try: os.unlink(req_path)
+    except OSError: pass
     return None
 
 # ---------- tiny HTTP driver (swap for a browser driver here if needed) ----------
@@ -189,7 +224,10 @@ def run(cfg, once=False, observe=False, config_path=None):
     if cfg.get("site",{}).get("kind")=="reserve_calendar":
         return cafe_run(cfg, once=once, observe=observe, config_path=config_path)
     if cfg.get("flow"):
-        if observe: log("flow mode observe: running steps without once/payment steps is config's job; running as-is")
+        if observe and any(step.get("once") or any(
+                str(v).startswith("$payment") for v in step.get("fields",{}).values())
+                for step in cfg["flow"]):
+            sys.exit("observe mode: flow contains once/payment steps, refusing to run")
         ok=run_flow(cfg,drv,config_path)
         return 0 if ok else 2
     mtime=os.path.getmtime(config_path) if config_path else 0
@@ -256,14 +294,14 @@ def cafe_book_steps(cfg,br,slot):
         pg.wait_for_timeout(2500)
         text=pg.inner_text("body")
         low=text.lower()
-        log(f"cafe book step {step}: {pg.url} {text[:300]!r}")
+        log(f"cafe book step {step}: {pg.url} {redact(cfg,text[:300])!r}")
         # read-back / completion
         if any(m in text for m in ("予約が完了","予約完了","Reservation complete","reservation is complete")) or \
            (re.search(r"予約番号|Reservation ID",text) and slot["time"] in text):
             os.makedirs(cfg["gate_dir"],exist_ok=True)
             shot=os.path.join(cfg["gate_dir"],f"booked-{int(time.time())}.png")
             pg.screenshot(path=shot,full_page=True)
-            log(f"BOOKED read-back: {text[:500]!r} screenshot {shot}")
+            log(f"BOOKED read-back: {redact(cfg,text[:500])!r} screenshot {shot}")
             return True
         if any(m in text for m in ("満席","no longer available","空席がありません")) and step==0:
             log("slot gone before hold"); return False
@@ -282,7 +320,9 @@ def cafe_book_steps(cfg,br,slot):
             except Exception: continue
             if cur: continue
             # email-code field
-            if any(k in hint for k in ("code","認証","auth")) or ("認証コード" in text and typ in ("text","tel","number")):
+            code_hint=any(k in hint for k in ("code","認証","auth","otp"))
+            identity_hint=any(k in hint for k in ("name","名前","氏名","email","メール","tel","phone","電話"))
+            if code_hint or ("認証コード" in text and typ in ("text","tel","number") and not identity_hint):
                 if code_asked and typ not in ("text","tel","number"): continue
                 if not code_asked:
                     ans=ask_gate(cfg,"email_code",
@@ -298,21 +338,43 @@ def cafe_book_steps(cfg,br,slot):
                     try: el.fill(str(val)); filled=True
                     except Exception: pass
                     break
-        # checkboxes: agree/confirm terms only
+        # checkboxes: only agree/terms boxes (never goods/newsletter opt-ins,
+        # which could add paid items). Match by surrounding label text.
         boxes=pg.locator("input[type=checkbox]:visible")
         for i in range(boxes.count()):
+            box=boxes.nth(i)
             try:
-                if not boxes.nth(i).is_checked(): boxes.nth(i).check(timeout=3000)
+                if box.is_checked(): continue
+                ctx=box.evaluate("e=>{let p=e.closest('label')||e.parentElement;return p?p.innerText:''}") or ""
+                hint=" ".join(filter(None,[box.get_attribute("name"),box.get_attribute("id"),
+                    box.get_attribute("aria-label"),ctx])).lower()
+            except Exception: continue
+            if not any(k in hint for k in ("agree","同意","terms","規約","confirm","確認")):
+                log(f"cafe book: leaving unchecked box {hint[:60]!r} (not terms)")
+                continue
+            try: box.check(timeout=3000)
             except Exception:
-                try: boxes.nth(i).click(timeout=3000)
+                try: box.click(timeout=3000)
                 except Exception: pass
         # advance: prefer explicit confirm/next, skip goods, never pay
-        if any(m in low for m in ("credit card","クレジットカード","card number")) and "goods" not in low and "グッズ" not in text:
-            log("payment page reached unexpectedly (scope is ¥0); stopping"); return False
+        card_inputs=pg.locator("input[autocomplete^='cc-']:visible, input[name*='card' i]:visible")
+        if card_inputs.count() or (any(m in low for m in ("credit card","クレジットカード","card number"))
+                                   and "goods" not in low and "グッズ" not in text):
+            # goods page may carry card fields beside a skip button: skip first
+            for label in ("購入しない","Skip","スキップ"):
+                try:
+                    loc=br._locator(label,click=True)
+                    if loc.count() and loc.is_visible():
+                        loc.click(timeout=6000); log(f"cafe book: skipped goods via {label!r}"); break
+                except Exception: continue
+            else:
+                log("payment page reached unexpectedly (scope is ¥0); stopping"); return False
+            continue
         advanced=False
         for label in ("予約を確定","確定する","Confirm Reservation","Complete Reservation",
+                      "購入しない","Skip","スキップ",
                       "次に進む","Next","進む","確認する","送信","Submit","同意して進む",
-                      "購入しない","Skip","スキップ"):
+                      ):
             try:
                 loc=br._locator(label,click=True)
                 if loc.count() and loc.is_visible():
@@ -323,7 +385,7 @@ def cafe_book_steps(cfg,br,slot):
             shot=os.path.join(cfg["gate_dir"],f"booking-help-{int(time.time())}.png")
             pg.screenshot(path=shot,full_page=True)
             ans=ask_gate(cfg,"booking_help",
-                f"Unknown booking page {pg.url}. Screenshot {shot}. Text: {text[:400]!r} Answer 'continue' to retry advance, or 'abort'.",
+                f"Unknown booking page {pg.url}. Screenshot {shot}. Text: {redact(cfg,text[:400])!r} Answer 'continue' to retry advance, or 'abort'.",
                 {"screenshot":shot,"url":pg.url,"slot":slot})
             if ans!="continue": log("booking help aborted/timeout"); return False
     log("booking steps exhausted without read-back"); return False
@@ -385,9 +447,11 @@ def cafe_poll_once(cfg,book_allowed=False):
                 if not m: break
                 cy,cm=int(m.group(1)),int(m.group(2))
                 if (cy,cm)==(ty,tm): break
-                label="Next Month" if (ty,tm)>(cy,cm) else "Prev Month"
-                try: pg.get_by_text(label,exact=False).first.click(timeout=6000)
-                except Exception: log(f"cafe: {label} click failed"); break
+                labels=("Next Month","次の月を見る","次の月") if (ty,tm)>(cy,cm) else ("Prev Month","前の月を見る","前の月")
+                for label in labels:
+                    try: pg.get_by_text(label,exact=False).first.click(timeout=4000); break
+                    except Exception: continue
+                else: log(f"cafe: month nav {labels[0]} click failed"); break
                 pg.wait_for_timeout(1500)
             day=str(int(date[-2:]))
             clicked=bool(pg.evaluate("""(day)=>{
@@ -434,12 +498,13 @@ def cafe_poll_once(cfg,book_allowed=False):
         br.close()
 
 def cafe_run(cfg, once=False, observe=False, config_path=None):
-    book_allowed=bool(cfg["book"]) and not observe
-    if book_allowed and not all(cfg["identity"].get(k) for k in ("name","phone","email")):
-        log("cafe: book:true but identity incomplete; refusing to arm"); return 2
     mtime=os.path.getmtime(config_path) if config_path else 0
     while True:
         if config_path: mtime=hot_reload(cfg,config_path,mtime)
+        # recompute each cycle so a config edit can arm/disarm without restart
+        book_allowed=bool(cfg["book"]) and not observe
+        if book_allowed and not all(cfg["identity"].get(k) for k in ("name","phone","email")):
+            log("cafe: book:true but identity incomplete; refusing to arm"); return 2
         try:
             slots,bounce,booked=cafe_poll_once(cfg,book_allowed=book_allowed)
         except Exception as e:
@@ -756,6 +821,9 @@ def self_test():
     assert [s["time"] for s in slots]==["15:20","17:25"], slots
     assert parse_seat_cells("空席がありません",pcfg)[1] is True
     assert calendar_status("31\n満席\n1\n満席\n10\n満席\n11\n未開放\n", "2027-03-11")=="未開放"
+    assert redact(cfg, "mail test@example.invalid")=="mail <redacted>"
+    assert re.fullmatch(r"[A-Za-z0-9_.-]+", "email_code-1-2-3")
+    assert not re.fullmatch(r"[A-Za-z0-9_.-]+", "../evil")
     rc = run(cfg, once=True)
     srv.shutdown()
     print("SELF-TEST", "PASS" if rc == 0 else "FAIL")  # rc!=0 unless read-back verified
@@ -765,7 +833,7 @@ EXAMPLE_CONFIG = {
     "name": "example-cafe",
     "base_url": "https://reserve.example.jp",
     "driver": "browser",
-    "browser": {"executable": "/usr/bin/google-chrome", "headless": True},
+    "browser": {"executable": "", "headless": True},
     "book": False,
     "poll_seconds": [90, 180],
     "scope": {"dates": ["2027-03-10", "2027-03-11"], "party": 6, "seat": "C",
@@ -799,13 +867,19 @@ def main(argv=None):
             sys.exit(f"init: {a.path} exists, refusing to overwrite")
         with open(a.path, "w") as f:
             json.dump(EXAMPLE_CONFIG, f, indent=2); f.write("\n")
+        os.chmod(a.path, 0o600)  # identity goes in here; keep it private
         print(f"wrote {a.path} — edit base_url, identity, site map, scope")
         return 0
     cfg = load_config(a.config)
     if a.cmd == "answer":
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", a.gate_id) or ".." in a.gate_id:
+            sys.exit("answer: invalid gate id")
         os.makedirs(cfg["gate_dir"], exist_ok=True)
-        with open(os.path.join(cfg["gate_dir"], a.gate_id + ".answer"), "w") as f:
+        tmp = os.path.join(cfg["gate_dir"], a.gate_id + ".answer.tmp")
+        with open(tmp, "w") as f:
             f.write(a.value)
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, os.path.join(cfg["gate_dir"], a.gate_id + ".answer"))
         print("answered", a.gate_id)
         return 0
     return run(cfg, once=a.once, observe=a.observe, config_path=a.config)
